@@ -5,11 +5,15 @@ that is **9.3-48x faster and allocates 29-57% less than the System compiler** an
 
 ## Why Another Expression Compiler?
 
-We :heart: [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler). FEC is faster than Hyperbee Expression Compiler, and allocates less memory - and for many workloads it's the right choice. If FEC compiles your expressions correctly, consider it.
+`Hyperbee.Expressions.Compiler` (HEC) was built to combine fast, low-allocation compilation with full support for the expression tree patterns handled by the standard expression compiler (SEC).
 
-FEC's single-pass, low allocation, IL emission approach supports most, but not **all**, expression patterns. See [FEC issues](https://github.com/dadhi/FastExpressionCompiler/issues); patterns like compound assignments inside `TryCatch`, complex closure captures, and certain value-type operations aren't currently supported. We also wanted to improve performance for `BlockAsync` and `BlockEnumerable` (async/await and yield-return expression tree nodes from [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions)) which aren't supported by FEC. 
+`FastExpressionCompiler` (FEC) sets a strong performance benchmark. HEC comes close to its compilation speed while covering expression tree and IL patterns that FEC does not support. 
+Compared with SEC, HEC compiles significantly faster and allocates substantially less memory.
 
-Hyperbee takes a middle ground: a **multi-pass IR pipeline** that lowers expression trees to an intermediate representation, runs optimization passes, validates structural correctness, and then emits IL. This architecture trades a small amount of speed and allocation overhead for **correct IL across all expression tree patterns** while significantly outperforming the System Compiler.
+That broader compatibility matters for [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions), whose async/await and yield/return expressions compile with both SEC and HEC. 
+HEC also provides `CompileToMethod`, allowing expression trees to compile directly into a `MethodBuilder` on modern .NET.
+
+The goal is fast compilation with**correct IL across all expression tree patterns**, including the patterns and compilation targets that `Hyperbee.Expressions` needs.
 
 ## Performance
 
