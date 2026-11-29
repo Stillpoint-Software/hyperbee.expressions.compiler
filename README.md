@@ -5,9 +5,9 @@ that is **9.3-48x faster and allocates 29-57% less than the System compiler** an
 
 ## Why Another Expression Compiler?
 
-We :heart: [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler). FEC is faster than Hyperbee Expression Compiler, and allocates less memory - and for many workloads it's the right choice. If FEC compiles your expressions correctly, use it.
+We :heart: [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler). FEC is faster than Hyperbee Expression Compiler, and allocates less memory - and for many workloads it's the right choice. If FEC compiles your expressions correctly, consider it.
 
-FEC's single-pass, low allocation, IL emission approach supports most, but not **all**, expression patterns. See [FEC issues](https://github.com/dadhi/FastExpressionCompiler/issues); patterns like compound assignments inside `TryCatch`, complex closure captures, and certain value-type operations aren't currently supported.
+FEC's single-pass, low allocation, IL emission approach supports most, but not **all**, expression patterns. See [FEC issues](https://github.com/dadhi/FastExpressionCompiler/issues); patterns like compound assignments inside `TryCatch`, complex closure captures, and certain value-type operations aren't currently supported. We also wanted to improve performance for `BlockAsync` and `BlockEnumerable` (async/await and yield-return expression tree nodes from [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions)). 
 
 Hyperbee takes a middle ground: a **multi-pass IR pipeline** that lowers expression trees to an intermediate representation, runs optimization passes, validates structural correctness, and then emits IL. This architecture trades a small amount of speed and allocation overhead for **correct IL across all expression tree patterns** while significantly outperforming the System Compiler.
 
@@ -15,10 +15,7 @@ Hyperbee takes a middle ground: a **multi-pass IR pipeline** that lowers express
 
 HEC is consistently **9.3-48x faster than the System Compiler** and within **1.15-1.53x of FEC** across all tiers - while producing correct IL for the sub-set of patterns FEC does not support.
 
-`BlockAsync` and `BlockEnumerable` are async/await and yield-return expression tree nodes from
-[Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions), a separate
-package. FEC does not support them. HEC compiles them about **twice as fast as the System
-compiler**, and the compiled coroutines run **16-24x faster**.
+`BlockAsync` and `BlockEnumerable` are async/await and yield-return expression tree nodes from [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions), compile **twice as fast as the System compiler**, and the compiled coroutines run **16-24x faster**.
 
 A lambda invoked in place (`Expression.Invoke( lambda, args )`) is inlined at the call site, so it needs no second compilation and captures nothing. See [Invoked lambdas](https://stillpoint-software.github.io/hyperbee.expressions.compiler/performance.html#invoked-lambdas).
 
