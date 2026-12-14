@@ -8,12 +8,14 @@ that is **9.3-48x faster and allocates 29-57% less than the System compiler** an
 `Hyperbee.Expressions.Compiler` (HEC) was built to combine fast, low-allocation compilation with full support for the expression tree patterns handled by the standard expression compiler (SEC).
 
 `FastExpressionCompiler` (FEC) sets a strong performance benchmark. HEC comes close to its compilation speed while covering expression tree and IL patterns that FEC does not support. 
+
 Compared with SEC, HEC compiles significantly faster and allocates substantially less memory.
 
 That broader compatibility matters for [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions), whose async/await and yield/return expressions compile with both SEC and HEC. 
+
 HEC also provides `CompileToMethod`, allowing expression trees to compile directly into a `MethodBuilder` on modern .NET.
 
-The goal is fast compilation with**correct IL across all expression tree patterns**, including the patterns and compilation targets that `Hyperbee.Expressions` needs.
+The goal is fast compilation with **correct IL across all expression tree patterns**, including the patterns and compilation targets that `Hyperbee.Expressions` (which adds async/await expressions) needs.
 
 ## Performance
 
@@ -251,37 +253,7 @@ The compiler uses a four-stage pipeline:
 `net11.0`, `net10.0`, `netstandard2.1`.
 
 `net8.0` and `net9.0` both reached end of support on 2026-11-10 and are no longer
-built directly. `netstandard2.1` takes their place, so a `net8.0` or `net9.0` project
-resolves that asset and keeps working.
-
-The `netstandard2.1` asset is functionally complete. Everything that differs on that
-target lives in the compiler's `Internal` folder, and all of it supplies types newer
-targets have in box: the compiler-required attributes and a reflection shim in
-`NetstandardShims.cs`, which is compiled for that target only, and two
-argument-check helpers in `ThrowIf.cs`. No compiler API is withheld on that target.
-The asset also pulls `Microsoft.Bcl.AsyncInterfaces` 8.0.0 for `IAsyncEnumerable`.
-
-## Dependencies
-
-One package: [`Hyperbee.Expressions.Abstractions`](https://www.nuget.org/packages/Hyperbee.Expressions.Abstractions),
-which itself has none.
-
-That package holds the contracts this compiler implements, `ICoroutineDelegateBuilder`,
-`ICoroutineMethodBuilder` and `IExpressionCompiler`, along with the
-`CoroutineBuilderContext` ambient and the `CoroutineClosureRewriter` the compiler runs
-before it emits. Coroutine blocks are recognized through `ICoroutineBoundary` rather
-than by their concrete types.
-
-So compiling ordinary expression trees needs nothing else. You add
-[`Hyperbee.Expressions`](https://www.nuget.org/packages/Hyperbee.Expressions) only if
-you want its extension nodes, `BlockAsync` and `BlockEnumerable` among them, and that
-is the package that brings `Hyperbee.Collections` and three `Microsoft.Extensions`
-packages with it.
-
-```
-dotnet add package Hyperbee.Expressions.Compiler   # the compiler, and nothing else
-dotnet add package Hyperbee.Expressions            # only if you want async/yield nodes
-```
+built directly. `netstandard2.1` takes their place.
 
 ## Credits
 
