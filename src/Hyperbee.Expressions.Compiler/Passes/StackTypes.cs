@@ -57,6 +57,10 @@ internal sealed class StackTypes( IRBuilder ir )
                 Push( ir.GetOperandType( instruction.Operand ) ?? ir.Operands[instruction.Operand]?.GetType() ?? typeof( object ) );
                 break;
 
+            case IROp.LoadFunction:
+                Push( typeof( IntPtr ) );
+                break;
+
             case IROp.LoadInt:
                 Push( typeof( int ) );
                 break;

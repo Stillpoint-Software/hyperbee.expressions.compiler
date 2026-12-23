@@ -1,9 +1,15 @@
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
 using Hyperbee.Expressions.Compiler.IR;
+using Hyperbee.Expressions.CompilerServices;
 
 namespace Hyperbee.Expressions.Compiler.Lowering;
+
+/// <summary>Emits the body of a nested lambda as a static method, and returns the method.</summary>
+internal delegate MethodInfo NestedMethodFactory( IReadOnlyList<ParameterExpression> parameters, Expression body, Type returnType );
 
 /// <summary>
 /// Lowers a System.Linq.Expressions expression tree into flat IR instructions.
@@ -17,6 +23,7 @@ public class ExpressionLowerer
     private readonly Dictionary<ParameterExpression, int> _parameterMap = new( 4 );
     private readonly HashSet<ParameterExpression>? _capturedVariables;
     private readonly Func<LambdaExpression, Delegate>? _nestedCompiler;
+    private readonly NestedMethodFactory? _nestedMethods;
 
     // Lazy-initialized maps: avoid allocation overhead for simple expressions
     private Dictionary<ParameterExpression, int>? _localMap;
@@ -95,7 +102,7 @@ public class ExpressionLowerer
     /// Creates a new expression lowerer targeting the given IR builder.
     /// </summary>
     public ExpressionLowerer( IRBuilder ir )
-        : this( ir, null, null )
+        : this( ir, null, nestedCompiler: null )
     {
     }
 
@@ -104,7 +111,7 @@ public class ExpressionLowerer
     /// with a set of captured variables that need StrongBox wrapping.
     /// </summary>
     public ExpressionLowerer( IRBuilder ir, HashSet<ParameterExpression>? capturedVariables )
-        : this( ir, capturedVariables, null )
+        : this( ir, capturedVariables, nestedCompiler: null )
     {
     }
 
@@ -119,6 +126,17 @@ public class ExpressionLowerer
         _ir = ir;
         _capturedVariables = capturedVariables;
         _nestedCompiler = nestedCompiler;
+    }
+
+    /// <summary>
+    /// Creates a lowerer for a method that has no constants array. Nested lambdas become
+    /// methods through <paramref name="nestedMethods"/>, and every constant has to be one
+    /// that IL can create.
+    /// </summary>
+    internal ExpressionLowerer( IRBuilder ir, HashSet<ParameterExpression>? capturedVariables, NestedMethodFactory nestedMethods )
+        : this( ir, capturedVariables )
+    {
+        _nestedMethods = nestedMethods;
     }
 
     /// <summary>
@@ -148,13 +166,13 @@ public class ExpressionLowerer
             // it needs StrongBox wrapping. Load the arg value and store it into a StrongBox local.
             if ( IsCaptured( param ) )
             {
-                var strongBoxType = typeof( StrongBox<> ).MakeGenericType( param.Type );
+                var strongBoxType = StrongBoxType( param.Type );
                 var boxLocal = _ir.DeclareLocal( strongBoxType, $"$box_{param.Name}" );
                 _strongBoxLocalMap ??= new( 2 );
                 _strongBoxLocalMap[param] = boxLocal;
 
                 // Emit: box = new StrongBox<T>(argValue)
-                var ctor = strongBoxType.GetConstructor( [param.Type] )!;
+                var ctor = strongBoxType.GetConstructor( strongBoxType.GetGenericArguments() )!;
                 _ir.Emit( IROp.LoadArg, i + _argOffset );
                 _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
                 _ir.Emit( IROp.StoreLocal, boxLocal );
@@ -178,6 +196,12 @@ public class ExpressionLowerer
 
         _ir.Emit( IROp.Ret );
     }
+
+    // A generic type over a type that is still being built has no members to look up, so a
+    // state machine is shared as an object. Only a parameter can have such a type.
+
+    private static Type StrongBoxType( Type type ) =>
+        typeof( StrongBox<> ).MakeGenericType( type is TypeBuilder ? typeof( object ) : type );
 
     private bool IsCaptured( ParameterExpression variable )
     {
@@ -576,7 +600,7 @@ public class ExpressionLowerer
         var underlyingType = Nullable.GetUnderlyingType( node.Type );
         if ( underlyingType != null )
         {
-            _ir.EmitLoadConst( node.Value, underlyingType );
+            LowerConstant( Expression.Constant( node.Value, underlyingType ) );
             var ctor = node.Type.GetConstructor( [underlyingType] )!;
             _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
             return;
@@ -593,7 +617,82 @@ public class ExpressionLowerer
             return;
         }
 
+        if ( _nestedMethods != null && !node.Value.GetType().IsPrimitive && node.Value is not string )
+        {
+            LowerRecreatedConstant( node );
+            return;
+        }
+
         _ir.EmitLoadConst( node.Value, node.Type );
+    }
+
+    // A method on its own has no constants array, so a value that IL can't hold directly has
+    // to be made again when the method runs.
+
+    private void LowerRecreatedConstant( ConstantExpression node )
+    {
+        Expression value;
+
+        switch ( node.Value )
+        {
+            case Enum enumValue:
+                var underlying = Enum.GetUnderlyingType( enumValue.GetType() );
+                value = Expression.Convert(
+                    Expression.Constant( Convert.ChangeType( enumValue, underlying, CultureInfo.InvariantCulture ), underlying ),
+                    enumValue.GetType() );
+                break;
+
+            case decimal number:
+                var bits = decimal.GetBits( number );
+                value = Expression.New(
+                    typeof( decimal ).GetConstructor( [typeof( int ), typeof( int ), typeof( int ), typeof( bool ), typeof( byte )] )!,
+                    Expression.Constant( bits[0] ),
+                    Expression.Constant( bits[1] ),
+                    Expression.Constant( bits[2] ),
+                    Expression.Constant( bits[3] < 0 ),
+                    Expression.Constant( (byte) ( bits[3] >> 16 ) ) );
+                break;
+
+            case DateTime date:
+                value = Expression.New(
+                    typeof( DateTime ).GetConstructor( [typeof( long ), typeof( DateTimeKind )] )!,
+                    Expression.Constant( date.Ticks ),
+                    Expression.Constant( date.Kind ) );
+                break;
+
+            case DateTimeOffset date:
+                value = Expression.New(
+                    typeof( DateTimeOffset ).GetConstructor( [typeof( long ), typeof( TimeSpan )] )!,
+                    Expression.Constant( date.Ticks ),
+                    Expression.Constant( date.Offset ) );
+                break;
+
+            case TimeSpan time:
+                value = Expression.New( typeof( TimeSpan ).GetConstructor( [typeof( long )] )!, Expression.Constant( time.Ticks ) );
+                break;
+
+            case Guid guid:
+                value = Expression.New( typeof( Guid ).GetConstructor( [typeof( string )] )!, Expression.Constant( guid.ToString() ) );
+                break;
+
+            case Type type:
+                _ir.Emit( IROp.LoadToken, _ir.AddOperand( type ) );
+                _ir.Emit( IROp.Call, _ir.AddOperand( typeof( Type ).GetMethod( nameof( Type.GetTypeFromHandle ) )! ) );
+                return;
+
+            case IRecreatableConstant recreatable:
+                value = recreatable.ToExpression();
+                break;
+
+            default:
+                throw new NotSupportedException(
+                    $"A constant of type {node.Value!.GetType()} can't be written to a method. " +
+                    "Pass the value as a parameter, or use Compile() for in-memory compilation." );
+        }
+
+        LowerExpression( node.Type.IsAssignableFrom( value.Type ) && value.Type.IsValueType == node.Type.IsValueType
+            ? value
+            : Expression.Convert( value, node.Type ) );
     }
 
     private void LowerParameter( ParameterExpression node )
@@ -1394,7 +1493,15 @@ public class ExpressionLowerer
     private void LowerTypeAs( UnaryExpression node )
     {
         LowerExpression( node.Operand );
+
+        if ( node.Operand.Type.IsValueType )
+            _ir.Emit( IROp.Box, _ir.AddOperand( node.Operand.Type ) );
+
         _ir.Emit( IROp.IsInst, _ir.AddOperand( node.Type ) );
+
+        // The only value type here is a nullable. It is still boxed, or null.
+        if ( node.Type.IsValueType )
+            _ir.Emit( IROp.UnboxAny, _ir.AddOperand( node.Type ) );
     }
 
     private void LowerTypeIs( TypeBinaryExpression node )
@@ -1606,7 +1713,17 @@ public class ExpressionLowerer
     {
         if ( node.Member is FieldInfo field )
         {
-            if ( field.IsStatic )
+            if ( field.IsLiteral )
+            {
+                // A const has no storage to load from, so its value is written in place. The
+                // raw value of an enum member is a number, which is what IL holds for it.
+
+                if ( field.GetRawConstantValue() is { } value )
+                    _ir.EmitLoadConst( value, field.FieldType );
+                else
+                    _ir.Emit( IROp.LoadNull );
+            }
+            else if ( field.IsStatic )
             {
                 _ir.Emit( IROp.LoadStaticField, _ir.AddOperand( field ) );
             }
@@ -2765,6 +2882,28 @@ public class ExpressionLowerer
 
     // --- Coalesce (null coalescing ??) ---
 
+    // The conversion is a lambda. Invoking it in the tree lets it be inlined, so no delegate
+    // is needed.
+
+    private static Expression ExpandCoalesce( BinaryExpression node )
+    {
+        var left = Expression.Variable( node.Left.Type, "$left" );
+        var conversion = node.Conversion!;
+
+        Expression argument = conversion.Parameters[0].Type == left.Type
+            ? left
+            : Expression.Convert( left, conversion.Parameters[0].Type );
+
+        return Expression.Block(
+            [left],
+            Expression.Assign( left, node.Left ),
+            Expression.Condition(
+                Expression.NotEqual( left, Expression.Constant( null, left.Type ) ),
+                Expression.Invoke( conversion, argument ),
+                node.Right,
+                node.Type ) );
+    }
+
     private void LowerCoalesce( BinaryExpression node )
     {
         // Method-based coalescing
@@ -2773,6 +2912,12 @@ public class ExpressionLowerer
             LowerExpression( node.Left );
             LowerExpression( node.Right );
             _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            return;
+        }
+
+        if ( _nestedMethods != null && node.Conversion != null )
+        {
+            LowerExpression( ExpandCoalesce( node ) );
             return;
         }
 
@@ -2900,6 +3045,9 @@ public class ExpressionLowerer
 
     private void LowerQuote( UnaryExpression node )
     {
+        if ( _nestedMethods != null )
+            throw new NotSupportedException( "An expression tree can't be written to a method. Use Compile() for in-memory compilation." );
+
         // Quote wraps an expression tree as data.
         // Store the inner expression as a non-embeddable constant.
         _ir.EmitLoadConst( node.Operand, node.Type );
@@ -2981,11 +3129,13 @@ public class ExpressionLowerer
     private void EmitLoadCapturedValue( ParameterExpression variable )
     {
         var boxLocal = _strongBoxLocalMap![variable];
-        var strongBoxType = typeof( StrongBox<> ).MakeGenericType( variable.Type );
-        var valueField = strongBoxType.GetField( "Value" )!;
+        var valueField = StrongBoxType( variable.Type ).GetField( "Value" )!;
 
         _ir.Emit( IROp.LoadLocal, boxLocal );
         _ir.Emit( IROp.LoadField, _ir.AddOperand( valueField ) );
+
+        if ( variable.Type is TypeBuilder )
+            _ir.Emit( IROp.CastClass, _ir.AddOperand( variable.Type ) );
     }
 
     /// <summary>
@@ -3026,6 +3176,12 @@ public class ExpressionLowerer
     /// </summary>
     private void LowerNestedLambda( LambdaExpression nestedLambda )
     {
+        if ( _nestedMethods != null )
+        {
+            LowerNestedMethod( nestedLambda );
+            return;
+        }
+
         // Ensure closure info is prepared (shared with LowerInvoke)
         var closureInfo = GetOrBuildClosureInfo( nestedLambda );
 
@@ -3062,6 +3218,80 @@ public class ExpressionLowerer
             var binderInvoke = binder.GetType().GetMethod( "Invoke" )!;
             _ir.Emit( IROp.CallVirt, _ir.AddOperand( binderInvoke ) );
         }
+    }
+
+    // The lambda becomes a static method whose first argument holds its captured variables.
+    // A delegate bound to that argument has the lambda's own signature.
+
+    private void LowerNestedMethod( LambdaExpression lambda )
+    {
+        var captures = FindCaptures( lambda );
+
+        var environment = Expression.Parameter( typeof( object[] ), "$environment" );
+        var parameters = new ParameterExpression[lambda.Parameters.Count + 1];
+
+        parameters[0] = environment;
+
+        for ( var i = 0; i < lambda.Parameters.Count; i++ )
+            parameters[i + 1] = lambda.Parameters[i];
+
+        var body = lambda.Body;
+
+        if ( captures.Count > 0 )
+        {
+            // Unpack each box once, then read the variables through the boxes
+
+            var boxes = new ParameterExpression[captures.Count];
+            var replacements = new Dictionary<ParameterExpression, Expression>( captures.Count );
+            var expressions = new Expression[captures.Count + 1];
+
+            for ( var i = 0; i < captures.Count; i++ )
+            {
+                boxes[i] = Expression.Variable( StrongBoxType( captures[i].Type ), $"$box_{captures[i].Name}" );
+
+                var value = Expression.Field( boxes[i], "Value" );
+                replacements[captures[i]] = value.Type == captures[i].Type ? value : Expression.Convert( value, captures[i].Type );
+                expressions[i] = Expression.Assign( boxes[i],
+                    Expression.Convert( Expression.ArrayIndex( environment, Expression.Constant( i ) ), boxes[i].Type ) );
+            }
+
+            expressions[^1] = new CaptureRewriter( replacements ).Visit( body )!;
+            body = Expression.Block( lambda.ReturnType, boxes, expressions );
+        }
+
+        var method = _nestedMethods!( parameters, body, lambda.ReturnType );
+
+        _ir.EmitLoadConst( captures.Count );
+        _ir.Emit( IROp.NewArray, _ir.AddOperand( typeof( object ) ) );
+
+        for ( var i = 0; i < captures.Count; i++ )
+        {
+            _ir.Emit( IROp.Dup );
+            _ir.EmitLoadConst( i );
+            _ir.Emit( IROp.LoadLocal, _strongBoxLocalMap![captures[i]] );
+            _ir.Emit( IROp.StoreElement, _ir.AddOperand( typeof( object ) ) );
+        }
+
+        _ir.Emit( IROp.LoadFunction, _ir.AddOperand( method ) );
+        _ir.Emit( IROp.NewObj, _ir.AddOperand( lambda.Type.GetConstructors()[0] ) );
+    }
+
+    private List<ParameterExpression> FindCaptures( LambdaExpression lambda )
+    {
+        var captures = new List<ParameterExpression>();
+
+        if ( _capturedVariables == null || _strongBoxLocalMap == null )
+            return captures;
+
+        var referenced = ReferencedVariables( lambda.Body );
+
+        foreach ( var variable in _capturedVariables )
+        {
+            if ( _strongBoxLocalMap.ContainsKey( variable ) && referenced.Contains( variable ) )
+                captures.Add( variable );
+        }
+
+        return captures;
     }
 
     /// <summary>
@@ -3137,7 +3367,7 @@ public class ExpressionLowerer
         }
 
         // Check if this invocation targets a nested lambda that may have closures
-        if ( node.Expression is LambdaExpression lambdaExpr )
+        if ( _nestedMethods == null && node.Expression is LambdaExpression lambdaExpr )
         {
             var closureInfo = GetOrBuildClosureInfo( lambdaExpr );
 

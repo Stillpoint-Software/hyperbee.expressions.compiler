@@ -20,14 +20,20 @@ public static class CaptureScanner
     /// captured by nested lambda expressions or referenced by RuntimeVariables.
     /// </summary>
     public static HashSet<ParameterExpression> FindCapturedVariables( LambdaExpression rootLambda )
+        => FindCapturedVariables( rootLambda.Parameters, rootLambda.Body );
+
+    /// <summary>
+    /// Find the captured variables of a method body that has no lambda of its own.
+    /// </summary>
+    public static HashSet<ParameterExpression> FindCapturedVariables( IReadOnlyList<ParameterExpression> parameters, Expression body )
     {
         // Pass 1: what the root frame declares. Closure boundaries are not entered —
         // what they declare belongs to their own frame.
-        var rootScope = DeclarationScanner.Scan( rootLambda );
+        var rootScope = DeclarationScanner.Scan( parameters, body );
 
         // Pass 2: root-frame variables referenced from inside a closure boundary, plus
         // any variable a RuntimeVariables node needs live access to.
-        return ReferenceScanner.Scan( rootLambda, rootScope );
+        return ReferenceScanner.Scan( body, rootScope );
     }
 
     /// <summary>
@@ -47,16 +53,16 @@ public static class CaptureScanner
     {
         private readonly HashSet<ParameterExpression> _declared = [];
 
-        public static HashSet<ParameterExpression> Scan( LambdaExpression rootLambda )
+        public static HashSet<ParameterExpression> Scan( IReadOnlyList<ParameterExpression> parameters, Expression body )
         {
             var scanner = new DeclarationScanner();
 
-            foreach ( var parameter in rootLambda.Parameters )
+            foreach ( var parameter in parameters )
             {
                 scanner._declared.Add( parameter );
             }
 
-            scanner.Visit( rootLambda.Body );
+            scanner.Visit( body );
 
             return scanner._declared;
         }
@@ -128,11 +134,11 @@ public static class CaptureScanner
             _rootScope = rootScope;
         }
 
-        public static HashSet<ParameterExpression> Scan( LambdaExpression rootLambda, HashSet<ParameterExpression> rootScope )
+        public static HashSet<ParameterExpression> Scan( Expression body, HashSet<ParameterExpression> rootScope )
         {
             var scanner = new ReferenceScanner( rootScope );
 
-            scanner.Visit( rootLambda.Body );
+            scanner.Visit( body );
 
             return scanner._captured;
         }

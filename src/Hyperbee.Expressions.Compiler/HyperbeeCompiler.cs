@@ -140,9 +140,13 @@ public static class HyperbeeCompiler
     /// <summary>
     /// Compiles the expression tree into the provided MethodBuilder.
     /// The MethodBuilder must be a static method whose parameters match the lambda.
-    /// Non-embeddable constants (object references, delegates, nested lambdas) are
-    /// not supported; use <see cref="Compile(LambdaExpression)"/> for those cases.
     /// </summary>
+    /// <remarks>
+    /// The method can belong to an assembly that is saved to a file. Nested lambdas become
+    /// methods on the same type, and the state machines of async and enumerable blocks
+    /// become types in the same module. A constant that refers to an object in memory is not
+    /// supported; use <see cref="Compile(LambdaExpression)"/> for that.
+    /// </remarks>
     public static void CompileToMethod( LambdaExpression lambda, MethodBuilder method )
     {
         ThrowIf.Null( lambda );
@@ -152,22 +156,7 @@ public static class HyperbeeCompiler
             throw new ArgumentException(
                 "CompileToMethod requires a static method.", nameof( method ) );
 
-        // CompileToMethod cannot use a closure, so all constants must be embeddable.
-        // This also catches nested lambdas (compiled delegates are non-embeddable).
-        if ( ScanForNonEmbeddableConstants( lambda.Body ) )
-            throw new NotSupportedException(
-                "CompileToMethod does not support non-embeddable constants or nested " +
-                "lambda expressions. Replace constant references with parameters, " +
-                "or use Compile() for in-memory compilation." );
-
-        // No constants array needed (all constants are embeddable, no closures)
-        var ir = new IRBuilder();
-        var lowerer = new ExpressionLowerer( ir );
-        lowerer.Lower( lambda, argOffset: 0 );
-
-        TransformIR( ir, lambda.ReturnType == typeof( void ) );
-
-        ILEmissionPass.Run( ir, method.GetILGenerator(), hasConstantsArray: false, constantIndices: null );
+        MethodCompiler.Compile( lambda, method );
     }
 
     /// <summary>
@@ -235,25 +224,14 @@ public static class HyperbeeCompiler
     /// For value-type instance methods (e.g. <c>IAsyncStateMachine.MoveNext()</c>), the
     /// lambda's first parameter maps to IL <c>arg.0</c> which is the implicit <c>this</c>
     /// managed pointer.
-    /// All constants in the expression must be embeddable (no heap-object closures).
+    /// Constants and nested lambdas follow the rules of <see cref="CompileToMethod"/>.
     /// </summary>
     public static void CompileToInstanceMethod( LambdaExpression lambda, MethodBuilder method )
     {
         ThrowIf.Null( lambda );
         ThrowIf.Null( method );
 
-        if ( ScanForNonEmbeddableConstants( lambda.Body ) )
-            throw new NotSupportedException(
-                "CompileToInstanceMethod does not support non-embeddable constants. " +
-                "Replace constant references with parameters or struct fields." );
-
-        var ir = new IRBuilder();
-        var lowerer = new ExpressionLowerer( ir );
-        lowerer.Lower( lambda, argOffset: 0 );
-
-        TransformIR( ir, lambda.ReturnType == typeof( void ) );
-
-        ILEmissionPass.Run( ir, method.GetILGenerator(), hasConstantsArray: false, constantIndices: null );
+        MethodCompiler.Compile( lambda, method );
     }
 
     /// <summary>
@@ -302,7 +280,7 @@ public static class HyperbeeCompiler
         return ir;
     }
 
-    private static void TransformIR( IRBuilder ir, bool isVoidReturn )
+    internal static void TransformIR( IRBuilder ir, bool isVoidReturn )
     {
         StackSpillPass.Run( ir );  // Handle stack spilling for complex expressions and try/catch blocks
         PeepholePass.Run( ir );    // Remove redundant instructions
@@ -345,7 +323,7 @@ public static class HyperbeeCompiler
     /// or RuntimeVariablesExpression? If not, no captured variables exist and
     /// CaptureScanner can be skipped.
     /// </summary>
-    private static bool NeedsCaptureScanning( Expression? node )
+    internal static bool NeedsCaptureScanning( Expression? node )
     {
         if ( node == null )
             return false;
@@ -452,7 +430,7 @@ public static class HyperbeeCompiler
         }
     }
 
-    private static bool ScanForNonEmbeddableConstants( Expression node )
+    internal static bool ScanForNonEmbeddableConstants( Expression node )
     {
         if ( node == null )
             return false;

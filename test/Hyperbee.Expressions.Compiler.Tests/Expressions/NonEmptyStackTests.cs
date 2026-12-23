@@ -324,6 +324,8 @@ public class NonEmptyStackTests
     [DataRow( "return its own value", 6 )]
     public void CompileToMethod_ShouldMoveWaitingValues( string inner, int expected )
     {
+        Target.Reset();
+
         var type = AssemblyBuilder.DefineDynamicAssembly( new AssemblyName( "NonEmptyStack" ), AssemblyBuilderAccess.Run )
             .DefineDynamicModule( "m" ).DefineType( "T", TypeAttributes.Public );
         var method = type.DefineMethod( "Run", MethodAttributes.Public | MethodAttributes.Static, typeof( int ), Type.EmptyTypes );

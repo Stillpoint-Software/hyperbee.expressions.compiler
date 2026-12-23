@@ -122,4 +122,5 @@ public enum IROp : byte
     LoadAddress,            // Load address of local variable
     LoadArgAddress,         // Load address of argument
     LoadToken,              // Load runtime type/method/field token
+    LoadFunction,           // Push a pointer to a method (ldftn)
 }

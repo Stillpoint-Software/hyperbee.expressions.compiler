@@ -503,6 +503,10 @@ public static class ILEmissionPass
                     ilg.Emit( OpCodes.Ldtoken, (Type) ir.Operands[inst.Operand] );
                     break;
 
+                case IROp.LoadFunction:
+                    ilg.Emit( OpCodes.Ldftn, (MethodInfo) ir.Operands[inst.Operand] );
+                    break;
+
                 default:
                     throw new NotSupportedException( $"IR op {inst.Op} is not supported." );
             }

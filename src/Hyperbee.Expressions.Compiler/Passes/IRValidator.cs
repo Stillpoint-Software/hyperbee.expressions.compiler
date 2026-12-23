@@ -63,6 +63,7 @@ public static class IRValidator
                 case IROp.LoadAddress:
                 case IROp.LoadArgAddress:
                 case IROp.LoadToken:
+                case IROp.LoadFunction:
                     stackDepth++;
                     break;
 
