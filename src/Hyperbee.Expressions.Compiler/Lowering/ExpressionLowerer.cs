@@ -28,6 +28,15 @@ public class ExpressionLowerer
     private int _argOffset;
     private bool _discardResult;
 
+    // True while the expression being lowered may have values beneath it on the evaluation
+    // stack, such as the left side of an addition while the right side is lowered.
+
+    private bool _stackMayHoldValues;
+
+    // Counts the expressions that need an empty stack: a try, and a jump.
+
+    private int _emptyStackCount;
+
     // The exception-handling regions enclosing the expression being lowered, innermost
     // last. Only a rethrow reads this, so the list is created on first use.
 
@@ -128,6 +137,7 @@ public class ExpressionLowerer
     public void Lower( IReadOnlyList<ParameterExpression> parameters, Expression body, Type returnType, int argOffset )
     {
         _argOffset = argOffset;
+        _ir.SetParameters( parameters, argOffset );
 
         for ( var i = 0; i < parameters.Count; i++ )
         {
@@ -243,6 +253,72 @@ public class ExpressionLowerer
         if ( node == null )
             return;
 
+        // An exception block has to be entered with an empty stack, and leaving one empties
+        // the stack. A jump needs the same depth at both ends. So when either sits inside a
+        // larger expression, whatever that expression has already pushed is moved to
+        // temporaries first and put back afterwards.
+        //
+        // Only the statement-like nodes below can hold a label, so spilling around those as
+        // well guarantees that every label is reached with an empty stack.
+        //
+        // The lowerer knows where the stack might hold something, but not what. It leaves
+        // markers there, and StackSpillPass turns them into the loads and stores. A body
+        // whose try blocks and jumps are all in statement position gets no markers.
+
+        var mayHoldValues = _stackMayHoldValues;
+
+        switch ( node.NodeType )
+        {
+            case ExpressionType.Try:
+                _emptyStackCount++;
+
+                if ( mayHoldValues )
+                    _ir.Emit( IROp.SpillStack );
+
+                _stackMayHoldValues = false;
+                LowerNode( node );
+                _stackMayHoldValues = mayHoldValues;
+
+                if ( mayHoldValues )
+                    _ir.Emit( IROp.RestoreStack );
+                break;
+
+            case ExpressionType.Block:
+            case ExpressionType.Conditional:
+            case ExpressionType.Label:
+            case ExpressionType.Loop:
+            case ExpressionType.Switch:
+                var start = _ir.Instructions.Count;
+                var emptyStackCount = _emptyStackCount;
+
+                LowerNode( node );
+
+                if ( mayHoldValues && _emptyStackCount != emptyStackCount )
+                {
+                    _ir.InsertAt( start, new IRInstruction( IROp.SpillStack ) );
+                    _ir.Emit( IROp.RestoreStack );
+                }
+                break;
+
+            case ExpressionType.Goto:
+                _emptyStackCount++;
+                LowerNode( node );
+                break;
+
+            case ExpressionType.Extension:
+                LowerNode( node );
+                break;
+
+            default:
+                _stackMayHoldValues = true;
+                LowerNode( node );
+                _stackMayHoldValues = mayHoldValues;
+                break;
+        }
+    }
+
+    private void LowerNode( Expression node )
+    {
         switch ( node.NodeType )
         {
             case ExpressionType.Constant:
@@ -503,6 +579,17 @@ public class ExpressionLowerer
             _ir.EmitLoadConst( node.Value, underlyingType );
             var ctor = node.Type.GetConstructor( [underlyingType] )!;
             _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
+            return;
+        }
+
+        // Expression.Constant(42, typeof(object)) has to leave a reference. A primitive is
+        // embedded as its bare value, so it is boxed here. Any other value comes from the
+        // constants array, which holds it boxed already.
+        if ( !node.Type.IsValueType && node.Value.GetType().IsPrimitive )
+        {
+            var valueType = node.Value.GetType();
+            _ir.EmitLoadConst( node.Value, valueType );
+            _ir.Emit( IROp.Box, _ir.AddOperand( valueType ) );
             return;
         }
 
@@ -1960,23 +2047,31 @@ public class ExpressionLowerer
                 // Exception filter: emit BeginFilter, filter expression, then BeginFilteredCatch
                 _ir.Emit( IROp.BeginFilter );
 
+                // A filter block is offered every exception, whatever its type, so the clause's
+                // own type is part of the filter: decline anything else without evaluating it.
+                var matchLabel = _ir.DefineLabel();
+                var decidedLabel = _ir.DefineLabel();
+
+                _ir.Emit( IROp.IsInst, _ir.AddOperand( handler.Test ) );
+
                 if ( handler.Variable != null )
                 {
-                    // Declare the exception variable and store for use in filter
-                    var exLocal = _ir.DeclareLocal( handler.Variable.Type, handler.Variable.Name );
-                    ( _localMap ??= new( 8 ) )[handler.Variable] = exLocal;
-                    _ir.Emit( IROp.StoreLocal, exLocal );
+                    // The catch body reads the variable from here too
+                    var exLocal = StoreExceptionVariable( handler.Variable );
+                    _ir.Emit( IROp.LoadLocal, exLocal );
                 }
-                else
-                {
-                    // Discard the exception pushed by BeginFilter
-                    _ir.Emit( IROp.Pop );
-                }
+
+                _ir.Emit( IROp.BranchTrue, matchLabel );
+                _ir.EmitLoadConst( 0 );
+                _ir.Emit( IROp.Branch, decidedLabel );
+                _ir.MarkLabel( matchLabel );
 
                 // Lower the filter expression (must evaluate to bool)
                 PushRegion( RegionKind.Filter );
                 LowerExpression( handler.Filter );
                 PopRegion();
+
+                _ir.MarkLabel( decidedLabel );
 
                 // BeginFilteredCatch: transitions from filter to catch handler
                 _ir.Emit( IROp.BeginFilteredCatch );
@@ -1990,10 +2085,7 @@ public class ExpressionLowerer
 
                 if ( handler.Variable != null )
                 {
-                    // Declare a local for the caught exception and store it
-                    var exLocal = _ir.DeclareLocal( handler.Variable.Type, handler.Variable.Name );
-                    ( _localMap ??= new( 8 ) )[handler.Variable] = exLocal;
-                    _ir.Emit( IROp.StoreLocal, exLocal );
+                    StoreExceptionVariable( handler.Variable );
                 }
                 else
                 {
@@ -2060,6 +2152,29 @@ public class ExpressionLowerer
         }
     }
 
+    // Declares the variable of a catch clause and gives it the exception on the stack. One
+    // that a nested lambda uses lives in a StrongBox, like any other captured variable.
+
+    private int StoreExceptionVariable( ParameterExpression variable )
+    {
+        var exLocal = _ir.DeclareLocal( variable.Type, variable.Name );
+        ( _localMap ??= new( 8 ) )[variable] = exLocal;
+        _ir.Emit( IROp.StoreLocal, exLocal );
+
+        if ( !IsCaptured( variable ) )
+            return exLocal;
+
+        var strongBoxType = typeof( StrongBox<> ).MakeGenericType( variable.Type );
+        var boxLocal = _ir.DeclareLocal( strongBoxType, $"$box_{variable.Name}" );
+        ( _strongBoxLocalMap ??= new( 2 ) )[variable] = boxLocal;
+
+        _ir.Emit( IROp.LoadLocal, exLocal );
+        _ir.Emit( IROp.NewObj, _ir.AddOperand( strongBoxType.GetConstructor( [variable.Type] )! ) );
+        _ir.Emit( IROp.StoreLocal, boxLocal );
+
+        return exLocal;
+    }
+
     private void LowerThrow( UnaryExpression node )
     {
         if ( node.Operand != null )
@@ -2114,6 +2229,9 @@ public class ExpressionLowerer
             var valueLocal = GetOrCreateLabelValueLocal( node.Target );
             _ir.Emit( IROp.StoreLocal, valueLocal );
         }
+
+        if ( _stackMayHoldValues )
+            _ir.Emit( IROp.ClearStack );
 
         // Emit branch (or leave if inside try/catch -- StackSpillPass handles this)
         _ir.Emit( IROp.Branch, labelIndex );
@@ -2241,7 +2359,11 @@ public class ExpressionLowerer
                 foreach ( var testValue in switchCase.TestValues )
                 {
                     _ir.Emit( IROp.LoadLocal, switchValueLocal );
+
+                    var mayHoldValues = _stackMayHoldValues;
+                    _stackMayHoldValues = true;
                     LowerExpression( testValue );
+                    _stackMayHoldValues = mayHoldValues;
 
                     if ( node.Comparison != null )
                     {

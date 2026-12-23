@@ -4,9 +4,10 @@ namespace Hyperbee.Expressions.Compiler.Passes;
 
 /// <summary>
 /// Ensures the evaluation stack is empty at exception handling boundaries.
-/// CIL requires the stack to be empty at BeginTry entry. If the stack is
-/// non-empty, this pass inserts StoreLocal/LoadLocal pairs to spill values
-/// to temporaries.
+/// CIL requires the stack to be empty at BeginTry entry, and a jump requires the
+/// same depth at both ends. The lowerer marks the places where the stack may not
+/// be empty, and this pass replaces the markers with StoreLocal/LoadLocal pairs
+/// that move the values to temporaries and back.
 ///
 /// Additionally, this pass converts Branch instructions inside try/catch
 /// blocks that target labels outside the exception block into Leave instructions.
@@ -18,7 +19,97 @@ public static class StackSpillPass
     /// </summary>
     public static void Run( IRBuilder ir )
     {
+        ReplaceStackMarkers( ir );
         ConvertBranchesToLeaves( ir );
+    }
+
+    private static void ReplaceStackMarkers( IRBuilder ir )
+    {
+        var instructions = ir.Instructions;
+        var hasMarker = false;
+
+        for ( var i = 0; i < instructions.Count && !hasMarker; i++ )
+            hasMarker = instructions[i].Op is IROp.SpillStack or IROp.RestoreStack or IROp.ClearStack;
+
+        if ( !hasMarker )
+            return;
+
+        var output = new List<IRInstruction>( instructions.Count + 16 );
+        var stack = new StackTypes( ir );
+        var spills = new Stack<int[]>( 4 );
+
+        for ( var i = 0; i < instructions.Count; i++ )
+        {
+            var instruction = instructions[i];
+
+            switch ( instruction.Op )
+            {
+                case IROp.SpillStack:
+                {
+                    // Temporaries are listed bottom first, and stored top first
+
+                    var temps = new int[stack.Count];
+
+                    for ( var t = temps.Length - 1; t >= 0; t-- )
+                    {
+                        temps[t] = ir.DeclareLocal( StackTypes.LocalType( stack.Pop() ), "$spill" );
+                        output.Add( new IRInstruction( IROp.StoreLocal, temps[t] ) );
+                    }
+
+                    spills.Push( temps );
+                    break;
+                }
+
+                case IROp.RestoreStack:
+                {
+                    var temps = spills.Pop();
+
+                    if ( temps.Length == 0 || !stack.IsReachable )
+                        break;
+
+                    // The expression left its value, if it has one, on an empty stack
+
+                    var result = -1;
+
+                    if ( stack.Count > 0 )
+                    {
+                        result = ir.DeclareLocal( StackTypes.LocalType( stack.Pop() ), "$spillResult" );
+                        output.Add( new IRInstruction( IROp.StoreLocal, result ) );
+                    }
+
+                    foreach ( var temp in temps )
+                        Load( temp );
+
+                    if ( result >= 0 )
+                        Load( result );
+
+                    break;
+                }
+
+                case IROp.ClearStack:
+                    while ( stack.Count > 0 )
+                    {
+                        stack.Pop();
+                        output.Add( new IRInstruction( IROp.Pop ) );
+                    }
+                    break;
+
+                default:
+                    stack.Apply( instruction );
+                    output.Add( instruction );
+                    break;
+            }
+        }
+
+        ir.ReplaceAll( output );
+        return;
+
+        void Load( int local )
+        {
+            var load = new IRInstruction( IROp.LoadLocal, local );
+            stack.Apply( load );
+            output.Add( load );
+        }
     }
 
     /// <summary>
