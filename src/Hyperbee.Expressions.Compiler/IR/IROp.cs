@@ -110,6 +110,11 @@ public enum IROp : byte
     // Stack manipulation
     Dup,                    // Duplicate top of stack
     Pop,                    // Discard top of stack
+
+    // Markers the lowerer leaves for StackSpillPass, which replaces every one of them
+    SpillStack,             // Move everything on the stack to temporaries
+    RestoreStack,           // Put it back, beneath the value the spilled expression left
+    ClearStack,             // Discard everything on the stack, ahead of a jump
     Ret,                    // Return
 
     // Special

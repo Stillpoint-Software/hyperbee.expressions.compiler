@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+
 namespace Hyperbee.Expressions.Compiler.IR;
 
 /// <summary>
@@ -15,6 +17,9 @@ public class IRBuilder
     private Dictionary<int, Type>? _operandTypes;
     private List<LocalInfo>? _locals;
     private List<LabelInfo>? _labels;
+
+    private IReadOnlyList<ParameterExpression>? _parameters;
+    private int _parameterOffset;
 
     // --- Public read-only accessors ---
 
@@ -88,6 +93,22 @@ public class IRBuilder
         return _operandTypes != null && _operandTypes.TryGetValue( index, out var type ) ? type : null;
     }
 
+    // --- Arguments ---
+
+    /// <summary>Record the parameters behind the argument slots, the first at <paramref name="offset"/>.</summary>
+    internal void SetParameters( IReadOnlyList<ParameterExpression> parameters, int offset )
+    {
+        _parameters = parameters;
+        _parameterOffset = offset;
+    }
+
+    /// <summary>The type of an argument slot.</summary>
+    internal Type GetArgumentType( int index )
+    {
+        var parameter = _parameters![index - _parameterOffset];
+        return parameter.IsByRef ? parameter.Type.MakeByRefType() : parameter.Type;
+    }
+
     // --- Local variables ---
 
     /// <summary>Declare a new local variable and return its index.</summary>
@@ -131,6 +152,19 @@ public class IRBuilder
     /// <summary>Remove the instruction at the given position.</summary>
     public void RemoveAt( int position )
         => _instructions.RemoveAt( position );
+
+    /// <summary>Replace the whole instruction stream, and record where its labels are now.</summary>
+    internal void ReplaceAll( List<IRInstruction> instructions )
+    {
+        _instructions.Clear();
+        _instructions.AddRange( instructions );
+
+        for ( var i = 0; i < _instructions.Count; i++ )
+        {
+            if ( _instructions[i].Op == IROp.Label )
+                _labels![_instructions[i].Operand] = new LabelInfo( i );
+        }
+    }
 
     /// <summary>Replace the instruction at the given position.</summary>
     public void ReplaceAt( int position, IRInstruction instruction )
