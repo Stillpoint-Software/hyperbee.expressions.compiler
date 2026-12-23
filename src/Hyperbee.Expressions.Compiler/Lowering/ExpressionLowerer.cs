@@ -1525,12 +1525,24 @@ public class ExpressionLowerer
 
     private void LowerMethodCall( MethodCallExpression node )
     {
-        if ( node.Object != null )
+        var instanceType = node.Object?.Type;
+
+        if ( instanceType is { IsValueType: true } && !node.Method.IsVirtual && !node.Method.DeclaringType!.IsValueType )
+        {
+            // A method that object or Enum defines, such as GetType, takes a boxed value
+
+            LowerExpression( node.Object );
+            _ir.Emit( IROp.Box, _ir.AddOperand( instanceType ) );
+            instanceType = node.Method.DeclaringType;
+        }
+        else if ( node.Object != null )
+        {
             LowerInstance( node.Object );
+        }
 
         var writeBacks = LowerArguments( node.Method.GetParameters(), node.Arguments );
 
-        EmitCall( node.Object?.Type, node.Method );
+        EmitCall( instanceType, node.Method );
         WriteBack( writeBacks );
     }
 
