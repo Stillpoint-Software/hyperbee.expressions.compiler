@@ -37,7 +37,9 @@ public enum IROp : byte
     Sub, 
     Mul, 
     Div, 
+    DivUn,                  // Unsigned division
     Rem,
+    RemUn,                  // Unsigned remainder
     AddChecked,
     SubChecked,
     MulChecked,
@@ -63,6 +65,7 @@ public enum IROp : byte
 
     // Conversion
     Convert,                // Type conversion (operand -> Type in operand table)
+    ConvertUn,              // Unchecked conversion from unsigned source
     ConvertChecked,         // Checked conversion from signed source
     ConvertCheckedUn,       // Checked conversion from unsigned source (conv.ovf.X.un)
     Box, 

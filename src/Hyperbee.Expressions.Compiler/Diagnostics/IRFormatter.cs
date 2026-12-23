@@ -112,6 +112,7 @@ public static class IRFormatter
             case IROp.CastClass:
             case IROp.IsInst:
             case IROp.Convert:
+            case IROp.ConvertUn:
             case IROp.ConvertChecked:
             case IROp.ConvertCheckedUn:
             case IROp.InitObj:
@@ -196,7 +197,9 @@ public static class IRFormatter
             case IROp.Sub:
             case IROp.Mul:
             case IROp.Div:
+            case IROp.DivUn:
             case IROp.Rem:
+            case IROp.RemUn:
             case IROp.AddChecked:
             case IROp.SubChecked:
             case IROp.MulChecked:

@@ -764,24 +764,27 @@ public class ExpressionLowerer
                 break;
             case ExpressionType.AddChecked:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.AddCheckedUn : IROp.AddChecked );
+                EmitSmallCheck( leftType );
                 break;
             case ExpressionType.Subtract:
                 _ir.Emit( IROp.Sub );
                 break;
             case ExpressionType.SubtractChecked:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.SubCheckedUn : IROp.SubChecked );
+                EmitSmallCheck( leftType );
                 break;
             case ExpressionType.Multiply:
                 _ir.Emit( IROp.Mul );
                 break;
             case ExpressionType.MultiplyChecked:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.MulCheckedUn : IROp.MulChecked );
+                EmitSmallCheck( leftType );
                 break;
             case ExpressionType.Divide:
-                _ir.Emit( IROp.Div );
+                _ir.Emit( IsUnsigned( leftType ) ? IROp.DivUn : IROp.Div );
                 break;
             case ExpressionType.Modulo:
-                _ir.Emit( IROp.Rem );
+                _ir.Emit( IsUnsigned( leftType ) ? IROp.RemUn : IROp.Rem );
                 break;
             case ExpressionType.And:
                 _ir.Emit( IROp.And );
@@ -832,6 +835,17 @@ public class ExpressionLowerer
             default:
                 throw new NotSupportedException( $"Binary op {nodeType} is not supported." );
         }
+    }
+
+    /// <summary>
+    /// Checks a 16-bit result again, because the stack calculates in 32 bits and overflows later.
+    /// </summary>
+    private void EmitSmallCheck( Type type )
+    {
+        if ( type == typeof( short ) )
+            _ir.Emit( IROp.ConvertChecked, _ir.AddOperand( type ) );
+        else if ( type == typeof( ushort ) )
+            _ir.Emit( IROp.ConvertCheckedUn, _ir.AddOperand( type ) );
     }
 
     private void LowerLiftedBinary( BinaryExpression node, Type underlyingType )
@@ -924,7 +938,7 @@ public class ExpressionLowerer
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultA ) );
             _ir.Emit( IROp.LoadAddress, tempB );
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultB ) );
-            EmitBinaryOp( node.NodeType, underlyingType );
+            EmitLiftedOp( node, underlyingType );
             _ir.Emit( IROp.StoreLocal, resultLocal );
             _ir.Emit( IROp.Branch, endLabel );
 
@@ -957,7 +971,7 @@ public class ExpressionLowerer
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultA ) );
             _ir.Emit( IROp.LoadAddress, tempB );
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultB ) );
-            EmitBinaryOp( node.NodeType, underlyingType );
+            EmitLiftedOp( node, underlyingType );
             _ir.Emit( IROp.StoreLocal, resultLocal );
 
             // falseLabel: resultLocal is already 0 (false)
@@ -967,6 +981,17 @@ public class ExpressionLowerer
         // endLabel: push result
         _ir.MarkLabel( endLabel );
         _ir.Emit( IROp.LoadLocal, resultLocal );
+    }
+
+    /// <summary>
+    /// Applies the operator to the two values inside the nullables, by its method when it has one.
+    /// </summary>
+    private void EmitLiftedOp( BinaryExpression node, Type underlyingType )
+    {
+        if ( node.Method != null )
+            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+        else
+            EmitBinaryOp( node.NodeType, underlyingType );
     }
 
     private void LowerLiftedArithmetic(
@@ -989,7 +1014,7 @@ public class ExpressionLowerer
         }
 
         var endLabel = _ir.DefineLabel();
-        var resultLocal = _ir.DeclareLocal( nullableType, "$liftResult" );
+        var resultLocal = _ir.DeclareLocal( node.Type, "$liftResult" );
 
         // resultLocal starts as default(Nullable<T>) = null (CLR zero-init)
 
@@ -1011,13 +1036,10 @@ public class ExpressionLowerer
 
         // When a method override exists (e.g., decimal operators, Math.Pow), call it directly.
         // Otherwise use the standard IL opcode.
-        if ( node.Method != null )
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
-        else
-            EmitBinaryOp( node.NodeType, underlyingType );
+        EmitLiftedOp( node, underlyingType );
 
-        // Wrap result: new Nullable<T>(result)
-        var ctor = nullableType.GetConstructor( [underlyingType] )!;
+        // Wrap result: new Nullable<T>(result). A comparison gives a bool?, whatever it compares.
+        var ctor = node.Type.GetConstructor( [Nullable.GetUnderlyingType( node.Type )!] )!;
         _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
         _ir.Emit( IROp.StoreLocal, resultLocal );
 
@@ -1131,14 +1153,69 @@ public class ExpressionLowerer
         _ir.Emit( IROp.LoadLocal, resultLocal );
     }
 
+    /// <summary>
+    /// Writes out a short-circuit operator on a bool? or on a type with operators of its own. The
+    /// right side only runs when the left side doesn't settle the result.
+    /// </summary>
+    private static Expression ExpandLogic( BinaryExpression node )
+    {
+        var isAnd = node.NodeType == ExpressionType.AndAlso;
+        var left = Expression.Variable( node.Left.Type, "$left" );
+        var assign = Expression.Assign( left, node.Left );
+
+        if ( node.Method == null )
+        {
+            // null doesn't settle it: null && false is false
+
+            return Expression.Block(
+                [left],
+                assign,
+                Expression.Condition(
+                    Expression.Equal( left, Expression.Constant( !isAnd, left.Type ) ),
+                    left,
+                    isAnd ? Expression.And( left, node.Right ) : Expression.Or( left, node.Right ) ) );
+        }
+
+        var valueType = node.Method.GetParameters()[0].ParameterType;
+        var settles = valueType.GetMethod( isAnd ? "op_False" : "op_True", BindingFlags.Public | BindingFlags.Static | BindingFlags.FlattenHierarchy, null, [valueType], null )!;
+
+        if ( valueType == left.Type )
+        {
+            return Expression.Block(
+                [left],
+                assign,
+                Expression.Condition( Expression.Call( settles, left ), left, Expression.Call( node.Method, left, node.Right ), node.Type ) );
+        }
+
+        // Lifted: null on either side gives null
+
+        var right = Expression.Variable( node.Right.Type, "$right" );
+        var none = Expression.Default( node.Type );
+
+        return Expression.Block(
+            [left, right],
+            assign,
+            Expression.Condition(
+                Expression.Property( left, "HasValue" ),
+                Expression.Condition(
+                    Expression.Call( settles, Value( left ) ),
+                    left,
+                    Expression.Block(
+                        Expression.Assign( right, node.Right ),
+                        Expression.Condition(
+                            Expression.Property( right, "HasValue" ),
+                            Expression.Convert( Expression.Call( node.Method, Value( left ), Value( right ) ), node.Type ),
+                            none ) ) ),
+                none ) );
+
+        static Expression Value( Expression nullable ) => Expression.Call( nullable, "GetValueOrDefault", null );
+    }
+
     private void LowerAndAlso( BinaryExpression node )
     {
-        // Operator overload
-        if ( node.Method != null )
+        if ( node.Method != null || node.Type != typeof( bool ) )
         {
-            LowerExpression( node.Left );
-            LowerExpression( node.Right );
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            LowerExpression( ExpandLogic( node ) );
             return;
         }
 
@@ -1158,12 +1235,9 @@ public class ExpressionLowerer
 
     private void LowerOrElse( BinaryExpression node )
     {
-        // Operator overload
-        if ( node.Method != null )
+        if ( node.Method != null || node.Type != typeof( bool ) )
         {
-            LowerExpression( node.Left );
-            LowerExpression( node.Right );
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            LowerExpression( ExpandLogic( node ) );
             return;
         }
 
@@ -1204,29 +1278,33 @@ public class ExpressionLowerer
         }
 
         LowerExpression( node.Operand );
-        EmitUnaryOp( node );
+        EmitUnaryOp( node.NodeType, node.Type );
     }
 
-    private void EmitUnaryOp( UnaryExpression node )
+    private void EmitUnaryOp( ExpressionType nodeType, Type type )
     {
-        switch ( node.NodeType )
+        switch ( nodeType )
         {
             case ExpressionType.Negate:
                 _ir.Emit( IROp.Negate );
+                break;
+            case ExpressionType.NegateChecked when IsFloatingPoint( type ):
+                _ir.Emit( IROp.Negate ); // it has no overflow, and 0 - 0 would lose the sign of -0
                 break;
             case ExpressionType.NegateChecked:
             {
                 // Checked negate: 0 - value with overflow detection.
                 // The operand is already on the stack. Store to temp, push 0, reload, sub.ovf.
-                var temp = _ir.DeclareLocal( node.Type, "$neg_temp" );
+                var temp = _ir.DeclareLocal( type, "$neg_temp" );
                 _ir.Emit( IROp.StoreLocal, temp );
-                _ir.EmitLoadConst( GetZeroForType( node.Type ) );
+                _ir.EmitLoadConst( GetZeroForType( type ) );
                 _ir.Emit( IROp.LoadLocal, temp );
                 _ir.Emit( IROp.SubChecked );
+                EmitSmallCheck( type );
                 break;
             }
             case ExpressionType.Not:
-                if ( node.Type == typeof( bool ) )
+                if ( type == typeof( bool ) )
                 {
                     // Boolean Not: ldc.i4.0 + ceq (true→false, false→true)
                     // Bitwise 'not' on bool(1) gives 0xFFFFFFFE which is still truthy.
@@ -1245,11 +1323,11 @@ public class ExpressionLowerer
                 // No-op: value is already on the stack
                 break;
             case ExpressionType.Increment:
-                _ir.EmitLoadConst( GetOneForType( node.Type ) );
+                _ir.EmitLoadConst( GetOneForType( type ) );
                 _ir.Emit( IROp.Add );
                 break;
             case ExpressionType.Decrement:
-                _ir.EmitLoadConst( GetOneForType( node.Type ) );
+                _ir.EmitLoadConst( GetOneForType( type ) );
                 _ir.Emit( IROp.Sub );
                 break;
             case ExpressionType.IsTrue:
@@ -1261,7 +1339,7 @@ public class ExpressionLowerer
                 _ir.Emit( IROp.Ceq );
                 break;
             default:
-                throw new NotSupportedException( $"Unary op {node.NodeType} is not supported." );
+                throw new NotSupportedException( $"Unary op {nodeType} is not supported." );
         }
     }
 
@@ -1298,49 +1376,7 @@ public class ExpressionLowerer
         }
         else
         {
-            // Emit the underlying unary operation on the extracted value
-            switch ( node.NodeType )
-            {
-                case ExpressionType.Negate:
-                    _ir.Emit( IROp.Negate );
-                    break;
-                case ExpressionType.NegateChecked:
-                {
-                    var temp = _ir.DeclareLocal( underlyingType, "$neg_temp" );
-                    _ir.Emit( IROp.StoreLocal, temp );
-                    _ir.EmitLoadConst( GetZeroForType( underlyingType ) );
-                    _ir.Emit( IROp.LoadLocal, temp );
-                    _ir.Emit( IROp.SubChecked );
-                    break;
-                }
-                case ExpressionType.Not:
-                    if ( underlyingType == typeof( bool ) )
-                    {
-                        _ir.EmitLoadConst( 0 );
-                        _ir.Emit( IROp.Ceq );
-                    }
-                    else
-                    {
-                        _ir.Emit( IROp.Not );
-                    }
-                    break;
-                case ExpressionType.OnesComplement:
-                    _ir.Emit( IROp.Not );
-                    break;
-                case ExpressionType.UnaryPlus:
-                    // No-op
-                    break;
-                case ExpressionType.IsTrue:
-                    // bool value is already on stack (0 or 1); no-op
-                    break;
-                case ExpressionType.IsFalse:
-                    // Negate: false (0) → true (1), true (1) → false (0)
-                    _ir.EmitLoadConst( 0 );
-                    _ir.Emit( IROp.Ceq );
-                    break;
-                default:
-                    throw new NotSupportedException( $"Lifted unary op {node.NodeType} is not supported." );
-            }
+            EmitUnaryOp( node.NodeType, underlyingType );
         }
 
         // Wrap result: new Nullable<T>(result)
@@ -1361,8 +1397,11 @@ public class ExpressionLowerer
         var sourceUnderlying = Nullable.GetUnderlyingType( sourceType );
         var targetUnderlying = Nullable.GetUnderlyingType( targetType );
 
+        // A lifted conversion changes the value inside, unless its method takes the nullable itself
+        var takesNullable = node.Method != null && node.Method.GetParameters()[0].ParameterType == sourceType;
+
         // Nullable<S> -> Nullable<T>: null-propagating conversion
-        if ( sourceUnderlying != null && targetUnderlying != null )
+        if ( sourceUnderlying != null && targetUnderlying != null && !takesNullable && sourceType != targetType )
         {
             LowerNullableToNullableConvert( node, sourceType, targetType, sourceUnderlying, targetUnderlying );
             return;
@@ -1370,39 +1409,31 @@ public class ExpressionLowerer
 
         LowerExpression( node.Operand );
 
-        // Method-based conversion (e.g., user-defined implicit/explicit operators).
-        // If the method returns the underlying type but target is Nullable<T>, wrap the result.
-        if ( node.Method != null )
-        {
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
-            if ( targetUnderlying != null && node.Method.ReturnType == targetUnderlying )
-            {
-                var ctor = targetType.GetConstructor( [targetUnderlying] )!;
-                _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
-            }
-            return;
-        }
-
         // Identity conversion -- no-op
-        if ( sourceType == targetType )
+        if ( sourceType == targetType && node.Method == null )
             return;
 
-        // Nullable<T> -> T: call Nullable<T>.get_Value()
-        if ( sourceUnderlying != null && targetType == sourceUnderlying )
+        // The conversions of a value: S -> T, Nullable<S> -> T and S -> Nullable<T>
+        if ( node.Method != null || ( sourceType.IsValueType && targetType.IsValueType ) )
         {
-            var temp = _ir.DeclareLocal( sourceType, "$nullable_temp" );
-            _ir.Emit( IROp.StoreLocal, temp );
-            _ir.Emit( IROp.LoadAddress, temp );
-            var getValueMethod = sourceType.GetProperty( "Value" )!.GetGetMethod()!;
-            _ir.Emit( IROp.Call, _ir.AddOperand( getValueMethod ) );
-            return;
-        }
+            var isUnwrapped = sourceUnderlying != null && !takesNullable;
 
-        // T -> Nullable<T>: call new Nullable<T>(T)
-        if ( targetUnderlying != null && sourceType == targetUnderlying )
-        {
-            var ctor = targetType.GetConstructor( [targetUnderlying] )!;
-            _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
+            // Nullable<S>.Value throws when there is none
+            if ( isUnwrapped )
+            {
+                var temp = _ir.DeclareLocal( sourceType, "$nullable_temp" );
+                _ir.Emit( IROp.StoreLocal, temp );
+                _ir.Emit( IROp.LoadAddress, temp );
+                _ir.Emit( IROp.Call, _ir.AddOperand( sourceType.GetProperty( "Value" )!.GetGetMethod()! ) );
+            }
+
+            EmitValueConvert( node, isUnwrapped ? sourceUnderlying! : sourceType, targetUnderlying ?? targetType );
+
+            var isWrapped = targetUnderlying != null && ( node.Method == null || node.Method.ReturnType == targetUnderlying );
+
+            if ( isWrapped )
+                _ir.Emit( IROp.NewObj, _ir.AddOperand( targetType.GetConstructor( [targetUnderlying!] )! ) );
+
             return;
         }
 
@@ -1427,23 +1458,43 @@ public class ExpressionLowerer
             _ir.Emit( IROp.Box, _ir.AddOperand( sourceType ) );
             return;
         }
+    }
 
-        // Enum conversions: resolve to underlying type for primitive conversion
-        var effectiveSource = sourceType.IsEnum ? Enum.GetUnderlyingType( sourceType ) : sourceType;
-        var effectiveTarget = targetType.IsEnum ? Enum.GetUnderlyingType( targetType ) : targetType;
+    /// <summary>
+    /// Converts the value on the stack. Neither type is nullable.
+    /// </summary>
+    private void EmitValueConvert( UnaryExpression node, Type sourceType, Type targetType )
+    {
+        if ( node.Method != null )
+        {
+            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            return;
+        }
 
-        if ( effectiveSource == effectiveTarget )
-            return; // Same underlying representation (e.g., int <-> DayOfWeek)
+        // An enum converts as the number it holds
+        var source = sourceType.IsEnum ? Enum.GetUnderlyingType( sourceType ) : sourceType;
+        var target = targetType.IsEnum ? Enum.GetUnderlyingType( targetType ) : targetType;
 
-        // Primitive conversions: value type -> value type.
-        // For ConvertChecked from unsigned source, use Conv_Ovf_X_Un opcodes.
-        IROp op;
-        if ( node.NodeType == ExpressionType.ConvertChecked )
-            op = IsUnsigned( effectiveSource ) ? IROp.ConvertCheckedUn : IROp.ConvertChecked;
-        else
-            op = IROp.Convert;
+        if ( source == target )
+            return;
 
-        _ir.Emit( op, _ir.AddOperand( effectiveTarget ) );
+        var isChecked = node.NodeType == ExpressionType.ConvertChecked;
+
+        // The stack holds no sign, so an unsigned source has to say that it has none. A real
+        // number goes to a ulong the same way.
+
+        var isUnsigned = IsUnsigned( source ) || source == typeof( char ) || source == typeof( nuint ) ||
+            ( !isChecked && IsFloatingPoint( source ) && target == typeof( ulong ) );
+
+        var op = (isChecked, isUnsigned) switch
+        {
+            (true, true) => IROp.ConvertCheckedUn,
+            (true, false) => IROp.ConvertChecked,
+            (false, true) => IROp.ConvertUn,
+            (false, false) => IROp.Convert
+        };
+
+        _ir.Emit( op, _ir.AddOperand( target ) );
     }
 
     private void LowerNullableToNullableConvert(
@@ -1470,19 +1521,7 @@ public class ExpressionLowerer
         _ir.Emit( IROp.LoadAddress, srcLocal );
         _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefault ) );
 
-        if ( node.Method != null )
-        {
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
-        }
-        else if ( sourceUnderlying != targetUnderlying )
-        {
-            IROp op;
-            if ( node.NodeType == ExpressionType.ConvertChecked )
-                op = IsUnsigned( sourceUnderlying ) ? IROp.ConvertCheckedUn : IROp.ConvertChecked;
-            else
-                op = IROp.Convert;
-            _ir.Emit( op, _ir.AddOperand( targetUnderlying ) );
-        }
+        EmitValueConvert( node, sourceUnderlying, targetUnderlying );
 
         // Wrap in Nullable<T>
         var ctor = targetNullable.GetConstructor( [targetUnderlying] )!;
@@ -2903,6 +2942,27 @@ public class ExpressionLowerer
             return;
         }
 
+        // The right side can be converted too: int? ?? short is an int
+
+        var right = node.Right.Type.IsValueType && node.Right.Type != node.Type
+            ? Expression.Convert( node.Right, node.Type )
+            : node.Right;
+
+        var leftUnderlying = Nullable.GetUnderlyingType( node.Left.Type );
+
+        if ( leftUnderlying != null && node.Conversion == null && node.Type != leftUnderlying )
+        {
+            // The result is not the plain value on the left: int? ?? int? is an int?, and int? ?? long is a long
+
+            var left = Expression.Variable( node.Left.Type, "$left" );
+
+            LowerExpression( Expression.Block(
+                [left],
+                Expression.Assign( left, node.Left ),
+                Expression.Condition( Expression.Property( left, "HasValue" ), left.Type == node.Type ? left : Expression.Convert( left, node.Type ), right, node.Type ) ) );
+            return;
+        }
+
         var endLabel = _ir.DefineLabel();
         var useRightLabel = _ir.DefineLabel();
 
@@ -2947,7 +3007,7 @@ public class ExpressionLowerer
             _ir.Emit( IROp.Branch, endLabel );
 
             _ir.MarkLabel( useRightLabel );
-            LowerExpression( node.Right );
+            LowerExpression( right );
             _ir.Emit( IROp.StoreLocal, resultLocal );
 
             _ir.MarkLabel( endLabel );
@@ -2965,7 +3025,7 @@ public class ExpressionLowerer
                 // No conversion: BranchTrue leaves left on stack when non-null.
                 _ir.Emit( IROp.BranchTrue, endLabel );      // non-null → [left], jump to end
                 _ir.Emit( IROp.Pop );                       // null → discard [left_null]
-                LowerExpression( node.Right );
+                LowerExpression( right );
                 _ir.MarkLabel( endLabel );
             }
             else
@@ -2990,7 +3050,7 @@ public class ExpressionLowerer
                 // Right path: pop the null left, then load right.
                 _ir.MarkLabel( useRightLabel );
                 _ir.Emit( IROp.Pop );                       // discard [left_null]
-                LowerExpression( node.Right );
+                LowerExpression( right );
                 _ir.MarkLabel( endLabel );
                 // Result on stack from both paths.
             }

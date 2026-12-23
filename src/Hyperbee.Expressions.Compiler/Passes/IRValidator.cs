@@ -123,6 +123,7 @@ public static class IRValidator
                 case IROp.NegateChecked:
                 case IROp.Not:
                 case IROp.Convert:
+                case IROp.ConvertUn:
                 case IROp.ConvertChecked:
                 case IROp.ConvertCheckedUn:
                 case IROp.Box:
@@ -138,7 +139,9 @@ public static class IRValidator
                 case IROp.Sub:
                 case IROp.Mul:
                 case IROp.Div:
+                case IROp.DivUn:
                 case IROp.Rem:
+                case IROp.RemUn:
                 case IROp.AddChecked:
                 case IROp.SubChecked:
                 case IROp.MulChecked:

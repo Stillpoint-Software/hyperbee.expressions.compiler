@@ -153,7 +153,9 @@ internal sealed class StackTypes( IRBuilder ir )
             case IROp.Sub:
             case IROp.Mul:
             case IROp.Div:
+            case IROp.DivUn:
             case IROp.Rem:
+            case IROp.RemUn:
             case IROp.AddChecked:
             case IROp.SubChecked:
             case IROp.MulChecked:
@@ -178,6 +180,7 @@ internal sealed class StackTypes( IRBuilder ir )
                 break;
 
             case IROp.Convert:
+            case IROp.ConvertUn:
             case IROp.ConvertChecked:
             case IROp.ConvertCheckedUn:
             case IROp.UnboxAny:

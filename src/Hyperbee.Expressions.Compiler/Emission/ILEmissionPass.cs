@@ -183,8 +183,16 @@ public static class ILEmissionPass
                     ilg.Emit( OpCodes.Mul );
                     break;
 
+                case IROp.DivUn:
+                    ilg.Emit( OpCodes.Div_Un );
+                    break;
+
                 case IROp.Div:
                     ilg.Emit( OpCodes.Div );
+                    break;
+
+                case IROp.RemUn:
+                    ilg.Emit( OpCodes.Rem_Un );
                     break;
 
                 case IROp.Rem:
@@ -279,6 +287,10 @@ public static class ILEmissionPass
                 // Conversion
                 case IROp.Convert:
                     EmitConvert( ilg, (Type) ir.Operands[inst.Operand], isChecked: false );
+                    break;
+
+                case IROp.ConvertUn:
+                    EmitConvertFromUnsigned( ilg, (Type) ir.Operands[inst.Operand] );
                     break;
 
                 case IROp.ConvertChecked:
@@ -816,7 +828,7 @@ public static class ILEmissionPass
         else if ( targetType == typeof( uint ) )
             ilg.Emit( OpCodes.Conv_U4 );
         else if ( targetType == typeof( ulong ) )
-            ilg.Emit( OpCodes.Conv_U8 );
+            ilg.Emit( OpCodes.Conv_I8 ); // a signed source keeps its sign: -1 is the largest ulong
         else if ( targetType == typeof( float ) )
             ilg.Emit( OpCodes.Conv_R4 );
         else if ( targetType == typeof( double ) )
@@ -827,6 +839,25 @@ public static class ILEmissionPass
             ilg.Emit( OpCodes.Conv_U );
         else
             throw new NotSupportedException( $"Unsupported conversion target type: {targetType.Name}" );
+    }
+
+    /// <summary>
+    /// Emit an unchecked conversion from an unsigned-integer source. A wider integer is filled
+    /// with zeros, not with the sign bit.
+    /// </summary>
+    private static void EmitConvertFromUnsigned( ILGenerator ilg, Type targetType )
+    {
+        if ( targetType == typeof( long ) || targetType == typeof( ulong ) )
+            ilg.Emit( OpCodes.Conv_U8 );
+        else if ( targetType == typeof( nint ) )
+            ilg.Emit( OpCodes.Conv_U );
+        else
+        {
+            if ( targetType == typeof( float ) || targetType == typeof( double ) )
+                ilg.Emit( OpCodes.Conv_R_Un );
+
+            EmitConvertUnchecked( ilg, targetType );
+        }
     }
 
     private static void EmitConvertChecked( ILGenerator ilg, Type targetType )
@@ -882,9 +913,15 @@ public static class ILEmissionPass
         else if ( targetType == typeof( ulong ) )
             ilg.Emit( OpCodes.Conv_Ovf_U8_Un );
         else if ( targetType == typeof( float ) )
+        {
+            ilg.Emit( OpCodes.Conv_R_Un );
             ilg.Emit( OpCodes.Conv_R4 );
+        }
         else if ( targetType == typeof( double ) )
+        {
+            ilg.Emit( OpCodes.Conv_R_Un );
             ilg.Emit( OpCodes.Conv_R8 );
+        }
         else if ( targetType == typeof( nint ) )
             ilg.Emit( OpCodes.Conv_Ovf_I_Un );
         else if ( targetType == typeof( nuint ) )
