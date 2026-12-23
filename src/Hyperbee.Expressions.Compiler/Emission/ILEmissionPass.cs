@@ -154,6 +154,18 @@ public static class ILEmissionPass
                     ilg.Emit( OpCodes.Stsfld, (FieldInfo) ir.Operands[inst.Operand] );
                     break;
 
+                case IROp.LoadStaticFieldAddress:
+                    ilg.Emit( OpCodes.Ldsflda, (FieldInfo) ir.Operands[inst.Operand] );
+                    break;
+
+                case IROp.LoadObject:
+                    ilg.Emit( OpCodes.Ldobj, (Type) ir.Operands[inst.Operand] );
+                    break;
+
+                case IROp.StoreObject:
+                    ilg.Emit( OpCodes.Stobj, (Type) ir.Operands[inst.Operand] );
+                    break;
+
                 case IROp.LoadFieldAddress:
                     ilg.Emit( OpCodes.Ldflda, (FieldInfo) ir.Operands[inst.Operand] );
                     break;

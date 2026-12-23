@@ -96,6 +96,7 @@ public static class IRFormatter
             case IROp.LoadStaticField:
             case IROp.StoreStaticField:
             case IROp.LoadFieldAddress:
+            case IROp.LoadStaticFieldAddress:
             {
                 var obj = operands[instr.Operand];
                 return obj is FieldInfo f2
@@ -104,6 +105,8 @@ public static class IRFormatter
             }
 
             case IROp.Box:
+            case IROp.LoadObject:
+            case IROp.StoreObject:
             case IROp.Unbox:
             case IROp.UnboxAny:
             case IROp.CastClass:

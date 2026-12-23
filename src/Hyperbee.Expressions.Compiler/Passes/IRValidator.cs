@@ -59,6 +59,7 @@ public static class IRValidator
                 case IROp.LoadLocal:
                 case IROp.LoadArg:
                 case IROp.LoadStaticField:
+                case IROp.LoadStaticFieldAddress:
                 case IROp.Dup:
                 case IROp.LoadAddress:
                 case IROp.LoadArgAddress:
@@ -164,10 +165,12 @@ public static class IRValidator
                     break;
 
                 case IROp.LoadFieldAddress:
-                    // pop instance, push managed pointer to field => net 0
+                case IROp.LoadObject:
+                    // pop instance or pointer, push pointer or value => net 0
                     break;
                 case IROp.StoreField:
-                    // pop instance + value => -2
+                case IROp.StoreObject:
+                    // pop instance or pointer + value => -2
                     stackDepth -= 2;
                     break;
 

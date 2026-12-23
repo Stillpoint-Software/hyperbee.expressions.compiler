@@ -21,10 +21,13 @@ public enum IROp : byte
     LoadStaticField,        // Push static field value
     StoreStaticField,       // Pop and store to static field
     LoadFieldAddress,       // Push managed pointer to instance field (ldflda)
+    LoadStaticFieldAddress, // Push managed pointer to static field (ldsflda)
+    LoadObject,             // Push the value a managed pointer refers to (ldobj)
+    StoreObject,            // Store a value through a managed pointer (stobj)
 
     // Array operations
     LoadElement,            // Push array element (ldelem)
-    LoadElementAddress,     // Push managed pointer to array element (ldelema) — for struct field assignment
+    LoadElementAddress,     // Push managed pointer to array element (ldelema)
     StoreElement,           // Store to array element
     LoadArrayLength,        // Push array length
     NewArray,               // Create new array

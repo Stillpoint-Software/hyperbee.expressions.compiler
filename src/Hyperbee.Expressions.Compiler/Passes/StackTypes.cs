@@ -89,6 +89,14 @@ internal sealed class StackTypes( IRBuilder ir )
                 Push( Operand<FieldInfo>( instruction ).FieldType );
                 break;
 
+            case IROp.LoadStaticFieldAddress:
+                Push( Operand<FieldInfo>( instruction ).FieldType.MakeByRefType() );
+                break;
+
+            case IROp.LoadObject:
+                Replace( 1, Operand<Type>( instruction ) );
+                break;
+
             case IROp.LoadToken:
                 Push( typeof( RuntimeTypeHandle ) );
                 break;
@@ -115,6 +123,7 @@ internal sealed class StackTypes( IRBuilder ir )
                 break;
 
             case IROp.StoreField:
+            case IROp.StoreObject:
                 Drop( 2 );
                 break;
 
