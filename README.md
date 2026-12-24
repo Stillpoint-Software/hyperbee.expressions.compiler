@@ -177,8 +177,9 @@ var fn = HyperbeeCompiler.CompileWithFallback( lambda );
 ### Compile to MethodBuilder
 
 Emit the expression tree directly into a static `MethodBuilder` on a dynamic type - useful when building
-assemblies with `AssemblyBuilder`/`TypeBuilder`. Only expressions with embeddable constants (no closures
-over heap objects) are supported; use `TryCompileToMethod` for a non-throwing variant.
+assemblies with `AssemblyBuilder`/`TypeBuilder`, including a `PersistedAssemblyBuilder` that saves to a file.
+Nested lambdas and async and enumerable blocks are supported. Constants that refer to objects in memory are
+not; use `TryCompileToMethod` for a non-throwing variant.
 
 ```csharp
 var ab = AssemblyBuilder.DefineDynamicAssembly( new AssemblyName( "MyAssembly" ), AssemblyBuilderAccess.Run );

@@ -92,8 +92,15 @@ static bool TryCompileToMethod( LambdaExpression lambda, MethodBuilder method )
 Emits the expression tree directly into a `MethodBuilder`. The method must be `static` and its
 parameter signature must match the lambda.
 
-Non-embeddable constants (object references, delegates, nested lambdas) are not permitted --
-all constants must be embeddable IL values (primitives, `Type` tokens, `null`).
+The method can belong to an assembly that is saved to a file, such as one from
+`PersistedAssemblyBuilder`:
+
+- **Nested lambdas** become static methods on the same type, and share the variables they capture.
+- **Async and enumerable blocks** become state machine types in the same module. The saved
+  assembly then needs `Hyperbee.Expressions` when it runs.
+- **Constants** can be primitives, strings, `null`, enums, `decimal`, `DateTime`,
+  `DateTimeOffset`, `TimeSpan`, `Guid` and `Type`. A constant that refers to any other object
+  in memory, or a quoted expression tree, throws `NotSupportedException`.
 
 ```csharp
 var typeBuilder = moduleBuilder.DefineType( "MyType" );
@@ -187,7 +194,7 @@ var fn = lambda.CompileHyperbee();
 ## Notes
 
 - All `HyperbeeCompiler` methods are thread-safe -- there is no shared mutable state.
-- `CompileToMethod` and `CompileToInstanceMethod` do not support closures. Use `Compile()` for
-  expressions with captured variables or non-embeddable constants.
+- `CompileToMethod` and `CompileToInstanceMethod` leave nothing in memory that the method needs.
+  Use `Compile()` for expressions that refer to objects in memory.
 - See [Diagnostics](diagnostics.md) for `CompilerDiagnostics` and IR capture.
 - See [Performance](performance.md) for benchmark comparisons.

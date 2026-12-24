@@ -59,10 +59,12 @@ public static class IRValidator
                 case IROp.LoadLocal:
                 case IROp.LoadArg:
                 case IROp.LoadStaticField:
+                case IROp.LoadStaticFieldAddress:
                 case IROp.Dup:
                 case IROp.LoadAddress:
                 case IROp.LoadArgAddress:
                 case IROp.LoadToken:
+                case IROp.LoadFunction:
                     stackDepth++;
                     break;
 
@@ -121,6 +123,7 @@ public static class IRValidator
                 case IROp.NegateChecked:
                 case IROp.Not:
                 case IROp.Convert:
+                case IROp.ConvertUn:
                 case IROp.ConvertChecked:
                 case IROp.ConvertCheckedUn:
                 case IROp.Box:
@@ -136,7 +139,9 @@ public static class IRValidator
                 case IROp.Sub:
                 case IROp.Mul:
                 case IROp.Div:
+                case IROp.DivUn:
                 case IROp.Rem:
+                case IROp.RemUn:
                 case IROp.AddChecked:
                 case IROp.SubChecked:
                 case IROp.MulChecked:
@@ -163,10 +168,12 @@ public static class IRValidator
                     break;
 
                 case IROp.LoadFieldAddress:
-                    // pop instance, push managed pointer to field => net 0
+                case IROp.LoadObject:
+                    // pop instance or pointer, push pointer or value => net 0
                     break;
                 case IROp.StoreField:
-                    // pop instance + value => -2
+                case IROp.StoreObject:
+                    // pop instance or pointer + value => -2
                     stackDepth -= 2;
                     break;
 

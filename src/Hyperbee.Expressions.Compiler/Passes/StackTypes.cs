@@ -57,6 +57,10 @@ internal sealed class StackTypes( IRBuilder ir )
                 Push( ir.GetOperandType( instruction.Operand ) ?? ir.Operands[instruction.Operand]?.GetType() ?? typeof( object ) );
                 break;
 
+            case IROp.LoadFunction:
+                Push( typeof( IntPtr ) );
+                break;
+
             case IROp.LoadInt:
                 Push( typeof( int ) );
                 break;
@@ -85,6 +89,14 @@ internal sealed class StackTypes( IRBuilder ir )
                 Push( Operand<FieldInfo>( instruction ).FieldType );
                 break;
 
+            case IROp.LoadStaticFieldAddress:
+                Push( Operand<FieldInfo>( instruction ).FieldType.MakeByRefType() );
+                break;
+
+            case IROp.LoadObject:
+                Replace( 1, Operand<Type>( instruction ) );
+                break;
+
             case IROp.LoadToken:
                 Push( typeof( RuntimeTypeHandle ) );
                 break;
@@ -111,6 +123,7 @@ internal sealed class StackTypes( IRBuilder ir )
                 break;
 
             case IROp.StoreField:
+            case IROp.StoreObject:
                 Drop( 2 );
                 break;
 
@@ -140,7 +153,9 @@ internal sealed class StackTypes( IRBuilder ir )
             case IROp.Sub:
             case IROp.Mul:
             case IROp.Div:
+            case IROp.DivUn:
             case IROp.Rem:
+            case IROp.RemUn:
             case IROp.AddChecked:
             case IROp.SubChecked:
             case IROp.MulChecked:
@@ -165,6 +180,7 @@ internal sealed class StackTypes( IRBuilder ir )
                 break;
 
             case IROp.Convert:
+            case IROp.ConvertUn:
             case IROp.ConvertChecked:
             case IROp.ConvertCheckedUn:
             case IROp.UnboxAny:

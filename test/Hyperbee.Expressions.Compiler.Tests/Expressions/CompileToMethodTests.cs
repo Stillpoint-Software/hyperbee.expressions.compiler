@@ -264,16 +264,18 @@ public class CompileToMethodTests
     }
 
     [TestMethod]
-    public void CompileToMethod_NestedLambda_Throws()
+    public void CompileToMethod_NestedLambda_ReadsTheParameter()
     {
         var x = Expression.Parameter( typeof(int), "x" );
         var inner = Expression.Lambda<Func<int>>( x );
         var lambda = Expression.Lambda<Func<int, Func<int>>>(
             inner, x );
 
-        var (_, method) = CreateStaticMethod( "Exec", typeof(Func<int>), [typeof(int)] );
-        Assert.ThrowsExactly<NotSupportedException>(
-            () => HyperbeeCompiler.CompileToMethod( lambda, method ) );
+        var (tb, method) = CreateStaticMethod( "Exec", typeof(Func<int>), [typeof(int)] );
+        HyperbeeCompiler.CompileToMethod( lambda, method );
+
+        var result = (Func<int>) tb.CreateType().GetMethod( "Exec" )!.Invoke( null, [5] )!;
+        Assert.AreEqual( 5, result() );
     }
 
     [TestMethod]

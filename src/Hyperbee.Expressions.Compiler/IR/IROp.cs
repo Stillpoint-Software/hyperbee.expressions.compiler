@@ -21,10 +21,13 @@ public enum IROp : byte
     LoadStaticField,        // Push static field value
     StoreStaticField,       // Pop and store to static field
     LoadFieldAddress,       // Push managed pointer to instance field (ldflda)
+    LoadStaticFieldAddress, // Push managed pointer to static field (ldsflda)
+    LoadObject,             // Push the value a managed pointer refers to (ldobj)
+    StoreObject,            // Store a value through a managed pointer (stobj)
 
     // Array operations
     LoadElement,            // Push array element (ldelem)
-    LoadElementAddress,     // Push managed pointer to array element (ldelema) — for struct field assignment
+    LoadElementAddress,     // Push managed pointer to array element (ldelema)
     StoreElement,           // Store to array element
     LoadArrayLength,        // Push array length
     NewArray,               // Create new array
@@ -34,7 +37,9 @@ public enum IROp : byte
     Sub, 
     Mul, 
     Div, 
+    DivUn,                  // Unsigned division
     Rem,
+    RemUn,                  // Unsigned remainder
     AddChecked,
     SubChecked,
     MulChecked,
@@ -60,6 +65,7 @@ public enum IROp : byte
 
     // Conversion
     Convert,                // Type conversion (operand -> Type in operand table)
+    ConvertUn,              // Unchecked conversion from unsigned source
     ConvertChecked,         // Checked conversion from signed source
     ConvertCheckedUn,       // Checked conversion from unsigned source (conv.ovf.X.un)
     Box, 
@@ -122,4 +128,5 @@ public enum IROp : byte
     LoadAddress,            // Load address of local variable
     LoadArgAddress,         // Load address of argument
     LoadToken,              // Load runtime type/method/field token
+    LoadFunction,           // Push a pointer to a method (ldftn)
 }
