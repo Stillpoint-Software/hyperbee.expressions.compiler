@@ -68,7 +68,30 @@ public class EqualityParityTests
         ["null check, int"] = () => NullChecks<int?>( 0, 1, null ),
         ["null check, enum"] = () => NullChecks<Small?>( Small.A, null ),
         ["null check, decimal"] = () => NullChecks<decimal?>( 0m, null ),
-        ["null check, string"] = () => NullChecks( "", null )
+        ["null check, string"] = () => NullChecks( "", null ),
+
+        // Only one side of a shift may be nullable
+
+        ["shift, nullable value"] = () => Compare<int?>( x => LeftShift( x, Constant( 2 ) ), [5, null] ),
+        ["shift, nullable count"] = () => Compare<int?>( x => RightShift( Constant( 20L ), x ), [2, null] ),
+        ["shift, nullable value assigned"] = () => Compare<int?>( x => LeftShiftAssign( x, Constant( 2 ) ), [5, null] ),
+
+        // A null result in a loop is not the result of the round before it
+
+        ["loop, add"] = () => Loops<int?>( x => Add( x, x ), 5 ),
+        ["loop, shift"] = () => Loops<int?>( x => LeftShift( x, Constant( 1 ) ), 5 ),
+        ["loop, compare"] = () => Loops<int?>( x => LessThan( x, x, true, null ), 5 ),
+        ["loop, equal"] = () => Loops<int?>( x => Equal( x, x, true, null ), 5 ),
+        ["loop, and"] = () => Loops<bool?>( x => And( x, x ), true ),
+        ["loop, or"] = () => Loops<bool?>( x => Or( x, x ), false ),
+        ["loop, negate"] = () => Loops<int?>( x => Negate( x ), 5 ),
+        ["loop, not"] = () => Loops<bool?>( x => Not( x ), true ),
+        ["loop, convert"] = () => Loops<int?>( x => Convert( x, typeof( long? ) ), 5 ),
+        ["loop, convert decimal"] = () => Loops<int?>( x => Convert( x, typeof( decimal? ) ), 5 ),
+        ["loop, coalesce"] = () => Loops<int?>( x => Coalesce( x, Constant( 7L, typeof( long? ) ) ), 5 ),
+        ["loop, increment"] = () => Loops<int?>( x => Increment( x ), 5 ),
+        ["loop, assigned"] = () => Loops<int?>( x => PostIncrementAssign( x ), 5 ),
+        ["loop, unbox"] = () => Loops<int?>( x => Convert( Convert( x, typeof( object ) ), typeof( int? ) ), 5 )
     };
 
     public static IEnumerable<object[]> Names => Cases.Keys.Select( name => new object[] { name } );
@@ -83,6 +106,30 @@ public class EqualityParityTests
     public static int? NegateOrZero( int? value ) => -( value ?? 0 );
 
     private static System.Reflection.MethodInfo Method( string name ) => typeof( EqualityParityTests ).GetMethod( name )!;
+
+    private static void Loops<T>( Func<Expression, Expression> create, T value )
+    {
+        // Evaluates with the value, then with null, then with the value, and joins the results
+
+        Compare( x =>
+        {
+            var round = Variable( typeof( int ), "round" );
+            var item = Variable( typeof( T ), "item" );
+            var log = Variable( typeof( string ), "log" );
+            var done = Label( typeof( string ) );
+            var concat = typeof( string ).GetMethod( nameof( string.Concat ), [typeof( object ), typeof( object ), typeof( object )] )!;
+
+            return Block(
+                [round, item, log],
+                Assign( round, Constant( 0 ) ),
+                Assign( log, Constant( "" ) ),
+                Loop( Block(
+                    IfThen( Equal( round, Constant( 3 ) ), Break( done, log ) ),
+                    Assign( item, Condition( Equal( round, Constant( 1 ) ), Default( typeof( T ) ), x ) ),
+                    Assign( log, Call( concat, log, Convert( create( item ), typeof( object ) ), Constant( ";" ) ) ),
+                    PreIncrementAssign( round ) ), done ) );
+        }, [value] );
+    }
 
     private static void Compared( string method, params int?[] values )
     {
