@@ -1016,8 +1016,10 @@ public class ExpressionLowerer
         }
         else
         {
-            // Relational: any null -> false (resultLocal starts as 0/false)
+            // Relational: any null -> false
             var falseLabel = _ir.DefineLabel();
+
+            ClearLocal( resultLocal, typeof( bool ) );
 
             _ir.Emit( IROp.LoadAddress, tempA );
             _ir.Emit( IROp.Call, _ir.AddOperand( hasValueGetterA ) );

@@ -81,6 +81,7 @@ public class EqualityParityTests
         ["loop, add"] = () => Loops<int?>( x => Add( x, x ), 5 ),
         ["loop, shift"] = () => Loops<int?>( x => LeftShift( x, Constant( 1 ) ), 5 ),
         ["loop, compare"] = () => Loops<int?>( x => LessThan( x, x, true, null ), 5 ),
+        ["loop, compare to bool"] = () => Loops<int?>( x => LessThanOrEqual( x, x ), 5 ),
         ["loop, equal"] = () => Loops<int?>( x => Equal( x, x, true, null ), 5 ),
         ["loop, and"] = () => Loops<bool?>( x => And( x, x ), true ),
         ["loop, or"] = () => Loops<bool?>( x => Or( x, x ), false ),
