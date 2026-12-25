@@ -733,6 +733,9 @@ public class ExpressionLowerer
         if ( node.Method == null && node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual && TryLowerNullEquality( node ) )
             return;
 
+        if ( node.Method == null && node.NodeType is ExpressionType.LeftShift or ExpressionType.RightShift && TryLowerMixedShift( node ) )
+            return;
+
         // Check for lifted nullable operations first.
         // When IsLifted is true, even if node.Method is set (e.g. decimal operators, Math.Pow),
         // the operands are nullable and we must use the lifted null-propagation path.
@@ -794,6 +797,23 @@ public class ExpressionLowerer
         return true;
 
         static bool IsNull( Expression expression ) => expression is ConstantExpression { Value: null };
+    }
+
+    /// <summary>
+    /// Lowers a shift where only the value or only the count is nullable, as if both were.
+    /// </summary>
+    private bool TryLowerMixedShift( BinaryExpression node )
+    {
+        var leftIsNullable = Nullable.GetUnderlyingType( node.Left.Type ) != null;
+
+        if ( leftIsNullable == ( Nullable.GetUnderlyingType( node.Right.Type ) != null ) )
+            return false;
+
+        var left = leftIsNullable ? node.Left : Expression.Convert( node.Left, node.Type );
+        var right = leftIsNullable ? Expression.Convert( node.Right, typeof( int? ) ) : node.Right;
+
+        LowerExpression( Expression.MakeBinary( node.NodeType, left, right ) );
+        return true;
     }
 
     private void EmitBinaryOp( ExpressionType nodeType, Type leftType )
@@ -1057,7 +1077,7 @@ public class ExpressionLowerer
         var endLabel = _ir.DefineLabel();
         var resultLocal = _ir.DeclareLocal( node.Type, "$liftResult" );
 
-        // resultLocal starts as default(Nullable<T>) = null (CLR zero-init)
+        ClearLocal( resultLocal, node.Type );
 
         // if (!tempA.HasValue) goto endLabel (result stays null)
         _ir.Emit( IROp.LoadAddress, tempA );
@@ -1107,6 +1127,8 @@ public class ExpressionLowerer
         //        else                      → result = null
 
         var resultLocal = _ir.DeclareLocal( nullableType, "$liftBoolResult" );
+        ClearLocal( resultLocal, nullableType );
+
         var endLabel = _ir.DefineLabel();
         var checkBLabel = _ir.DefineLabel();
         var checkBothLabel = _ir.DefineLabel();
@@ -1395,7 +1417,7 @@ public class ExpressionLowerer
         var resultLocal = _ir.DeclareLocal( nullableType, "$liftResult" );
         var tempOperand = _ir.DeclareLocal( nullableType, "$liftOp" );
 
-        // resultLocal starts as default(Nullable<T>) = null (CLR zero-init)
+        ClearLocal( resultLocal, nullableType );
 
         // Store operand
         LowerExpression( node.Operand );
@@ -1547,6 +1569,7 @@ public class ExpressionLowerer
         var endLabel = _ir.DefineLabel();
         var srcLocal = _ir.DeclareLocal( sourceNullable, "$convSrc" );
         var resultLocal = _ir.DeclareLocal( targetNullable, "$convResult" );
+        ClearLocal( resultLocal, targetNullable );
 
         LowerExpression( node.Operand );
         _ir.Emit( IROp.StoreLocal, srcLocal );
@@ -2191,6 +2214,16 @@ public class ExpressionLowerer
             var temp = _ir.DeclareLocal( node.Type );
             _ir.Emit( IROp.LoadLocal, temp );
         }
+    }
+
+    /// <summary>
+    /// Sets a local to its default. The CLR does so only once for each call, so that a local in
+    /// a loop still has its value from the round before.
+    /// </summary>
+    private void ClearLocal( int local, Type type )
+    {
+        LowerDefault( Expression.Default( type ) );
+        _ir.Emit( IROp.StoreLocal, local );
     }
 
     // --- Exception handling ---
