@@ -113,7 +113,7 @@ internal sealed class ConstantBranchEliminator : ExpressionVisitor
         return Retype( live, visited.Type );
     }
 
-    private static Expression Retype( Expression chosen, Type target )
+    internal static Expression Retype( Expression chosen, Type target )
     {
         if ( chosen.Type == target )
             return chosen;
