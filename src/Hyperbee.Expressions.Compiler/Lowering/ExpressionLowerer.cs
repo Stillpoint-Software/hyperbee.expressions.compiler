@@ -3741,11 +3741,13 @@ public class ExpressionLowerer
 
     /// <summary>
     /// An ExpressionVisitor that replaces captured ParameterExpression references
-    /// with StrongBox&lt;T&gt;.Value field accesses.
+    /// with StrongBox&lt;T&gt;.Value field accesses. A declaration of the same variable
+    /// object inside the lambda hides the captured one, so its references are left alone.
     /// </summary>
     private class CaptureRewriter : ExpressionVisitor
     {
         private readonly Dictionary<ParameterExpression, Expression> _replacements;
+        private readonly List<ParameterExpression> _shadowed = [];
 
         public CaptureRewriter( Dictionary<ParameterExpression, Expression> replacements )
         {
@@ -3754,19 +3756,111 @@ public class ExpressionLowerer
 
         protected override Expression VisitParameter( ParameterExpression node )
         {
-            return _replacements.TryGetValue( node, out var replacement )
-                ? replacement
+            return TryGetReplacement( node, out var replacement )
+                ? replacement!
                 : base.VisitParameter( node );
         }
+
+        protected override Expression VisitBlock( BlockExpression node )
+        {
+            var mark = Shadow( node.Variables );
+            var result = base.VisitBlock( node );
+            Unshadow( mark );
+
+            return result;
+        }
+
+        protected override CatchBlock VisitCatchBlock( CatchBlock node )
+        {
+            if ( node.Variable == null )
+                return base.VisitCatchBlock( node );
+
+            var mark = Shadow( [node.Variable] );
+            var result = base.VisitCatchBlock( node );
+            Unshadow( mark );
+
+            return result;
+        }
+
+        protected override Expression VisitLambda<T>( Expression<T> node )
+        {
+            var mark = Shadow( node.Parameters );
+            var result = base.VisitLambda( node );
+            Unshadow( mark );
+
+            return result;
+        }
+
+        protected override Expression VisitExtension( Expression node )
+        {
+            if ( node is not ICoroutineBoundary boundary )
+                return base.VisitExtension( node );
+
+            var mark = Shadow( boundary.Variables );
+            var result = base.VisitExtension( node );
+            Unshadow( mark );
+
+            return result;
+        }
+
+        protected override Expression VisitRuntimeVariables( RuntimeVariablesExpression node )
+        {
+            // The node takes only variables, and a captured one is now a field of its box
+
+            var boxes = new Expression[node.Variables.Count];
+            var own = new List<ParameterExpression>();
+
+            for ( var index = 0; index < boxes.Length; index++ )
+            {
+                var variable = node.Variables[index];
+
+                if ( TryGetReplacement( variable, out var replacement ) )
+                {
+                    // The field is wrapped in a conversion when its type is still being built
+                    var field = (MemberExpression) ( replacement is UnaryExpression convert ? convert.Operand : replacement! );
+                    boxes[index] = Expression.Convert( field.Expression!, typeof( IStrongBox ) );
+                }
+                else
+                {
+                    boxes[index] = Expression.Constant( null, typeof( IStrongBox ) );
+                    own.Add( variable );
+                }
+            }
+
+            return own.Count == boxes.Length
+                ? node
+                : Expression.Call(
+                    typeof( RuntimeVariablesHelper ).GetMethod( nameof( RuntimeVariablesHelper.Merge ) )!,
+                    Expression.NewArrayInit( typeof( IStrongBox ), boxes ),
+                    Expression.RuntimeVariables( own ) );
+        }
+
+        private bool TryGetReplacement( ParameterExpression node, out Expression? replacement ) =>
+            _replacements.TryGetValue( node, out replacement ) && !_shadowed.Contains( node );
+
+        private int Shadow( IReadOnlyList<ParameterExpression> variables )
+        {
+            var mark = _shadowed.Count;
+
+            for ( var index = 0; index < variables.Count; index++ )
+            {
+                if ( _replacements.ContainsKey( variables[index] ) )
+                    _shadowed.Add( variables[index] );
+            }
+
+            return mark;
+        }
+
+        private void Unshadow( int mark ) => _shadowed.RemoveRange( mark, _shadowed.Count - mark );
 
         protected override Expression VisitBinary( BinaryExpression node )
         {
             if ( node.NodeType == ExpressionType.Assign && node.Left is ParameterExpression param
-                && _replacements.TryGetValue( param, out var replacement ) )
+                && TryGetReplacement( param, out var replacement ) )
             {
                 // Rewrite: Assign(param, value) -> Assign(box.Value, value)
                 var newRight = Visit( node.Right );
-                return Expression.Assign( replacement, newRight! );
+                return Expression.Assign( replacement!, newRight! );
             }
 
             return base.VisitBinary( node );

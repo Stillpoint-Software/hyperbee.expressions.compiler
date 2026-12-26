@@ -52,6 +52,10 @@ public static class HyperbeeCompiler
             // block by itself.
             lambda = ConstantBranchEliminator.Eliminate( lambda );
 
+            // Everything after this point has to see the variables that a custom expression
+            // declares. After the eliminator, so a dead branch is never reduced.
+            lambda = ExtensionReducer.Reduce( lambda );
+
             // Share enclosing variables with coroutine bodies through cells, so the bodies
             // stay closed and can be compiled once instead of materialized per call.
             lambda = CoroutineClosureRewriter.Rewrite( lambda );
@@ -185,8 +189,18 @@ public static class HyperbeeCompiler
         ThrowIf.Null( method );
         ThrowIf.Null( constantsField );
 
+        // The caller sends no body that shares a variable with a lambda in plain sight, but a
+        // custom expression can still reduce to one that does.
+        HashSet<ParameterExpression>? capturedVariables = null;
+
+        if ( NeedsCaptureScanning( body ) )
+        {
+            body = ExtensionReducer.Reduce( body );
+            capturedVariables = CaptureScanner.FindCapturedVariables( parameters, body );
+        }
+
         var ir = new IRBuilder();
-        var lowerer = new ExpressionLowerer( ir, capturedVariables: null, lambda => Compile( lambda ) );
+        var lowerer = new ExpressionLowerer( ir, capturedVariables, lambda => Compile( lambda ) );
 
         // Arg 0 is the instance, so parameters are not offset by a constants argument.
         lowerer.Lower( parameters, body, returnType, argOffset: 0 );

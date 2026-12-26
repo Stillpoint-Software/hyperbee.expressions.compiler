@@ -181,8 +181,8 @@ public static class CaptureScanner
 
         protected override Expression VisitInvocation( InvocationExpression node )
         {
-            // An invoked lambda is inlined, so it is not a boundary. Its parameters shadow
-            // an enclosing variable of the same instance for the length of the body.
+            // An invoked lambda is inlined, so it is not a boundary, and its parameters are
+            // declared where it is invoked, as those of a block are. See VisitBlock.
 
             if ( !InvocationInliner.CanInline( node, out var lambda ) )
                 return base.VisitInvocation( node );
@@ -192,11 +192,11 @@ public static class CaptureScanner
                 Visit( argument );
             }
 
-            var count = Shadow( lambda!.Parameters );
+            var count = _boundaryDepth > 0 ? Shadow( lambda!.Parameters ) : 0;
 
             try
             {
-                Visit( lambda.Body );
+                Visit( lambda!.Body );
                 return node;
             }
             finally

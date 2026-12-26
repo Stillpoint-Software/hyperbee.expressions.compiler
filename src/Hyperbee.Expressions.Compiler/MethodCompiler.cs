@@ -43,6 +43,7 @@ internal sealed class MethodCompiler : ICoroutineDelegateBuilder, ICoroutineMeth
         try
         {
             lambda = ConstantBranchEliminator.Eliminate( lambda );
+            lambda = ExtensionReducer.Reduce( lambda );
             lambda = CoroutineClosureRewriter.Rewrite( lambda );
 
             compiler.EmitBody( lambda.Parameters, lambda.Body, lambda.ReturnType, method );
@@ -74,9 +75,14 @@ internal sealed class MethodCompiler : ICoroutineDelegateBuilder, ICoroutineMeth
 
     private void EmitBody( IReadOnlyList<ParameterExpression> parameters, Expression body, Type returnType, MethodBuilder method )
     {
-        var captured = HyperbeeCompiler.NeedsCaptureScanning( body )
-            ? CaptureScanner.FindCapturedVariables( parameters, body )
-            : null;
+        HashSet<ParameterExpression>? captured = null;
+
+        if ( HyperbeeCompiler.NeedsCaptureScanning( body ) )
+        {
+            // The body of a coroutine block comes straight here, so it is not reduced yet
+            body = ExtensionReducer.Reduce( body );
+            captured = CaptureScanner.FindCapturedVariables( parameters, body );
+        }
 
         var ir = new IRBuilder();
         var lowerer = new ExpressionLowerer( ir, captured, ( nestedParameters, nestedBody, nestedReturn ) =>
