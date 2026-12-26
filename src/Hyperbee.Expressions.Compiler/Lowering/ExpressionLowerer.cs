@@ -730,12 +730,19 @@ public class ExpressionLowerer
 
     private void LowerBinary( BinaryExpression node )
     {
+        if ( node.Method == null && node.NodeType is ExpressionType.Equal or ExpressionType.NotEqual && TryLowerNullEquality( node ) )
+            return;
+
+        if ( node.Method == null && node.NodeType is ExpressionType.LeftShift or ExpressionType.RightShift && TryLowerMixedShift( node ) )
+            return;
+
         // Check for lifted nullable operations first.
         // When IsLifted is true, even if node.Method is set (e.g. decimal operators, Math.Pow),
         // the operands are nullable and we must use the lifted null-propagation path.
+        // A method that takes the nullables themselves is not lifted, and is called as it is.
         var leftUnderlying = Nullable.GetUnderlyingType( node.Left.Type );
 
-        if ( leftUnderlying != null )
+        if ( leftUnderlying != null && ( node.IsLifted || node.Method == null ) )
         {
             LowerLiftedBinary( node, leftUnderlying );
             return;
@@ -753,6 +760,60 @@ public class ExpressionLowerer
         LowerExpression( node.Left );
         LowerExpression( node.Right );
         EmitBinaryOp( node.NodeType, node.Left.Type );
+    }
+
+    /// <summary>
+    /// Compares a nullable with a null constant by asking whether it has a value. Its type needs
+    /// no equality operator for that, and the constant may have another type.
+    /// </summary>
+    private bool TryLowerNullEquality( BinaryExpression node )
+    {
+        var operand = IsNull( node.Right ) ? node.Left : IsNull( node.Left ) ? node.Right : null;
+
+        if ( operand == null || IsNull( operand ) || Nullable.GetUnderlyingType( operand.Type ) == null )
+            return false;
+
+        LowerExpression( operand );
+
+        if ( node.IsLiftedToNull )
+        {
+            _ir.Emit( IROp.Pop );
+            LowerDefault( Expression.Default( node.Type ) );
+            return true;
+        }
+
+        var local = _ir.DeclareLocal( operand.Type, "$nullable" );
+
+        _ir.Emit( IROp.StoreLocal, local );
+        _ir.Emit( IROp.LoadAddress, local );
+        _ir.Emit( IROp.Call, _ir.AddOperand( operand.Type.GetProperty( "HasValue" )!.GetGetMethod()! ) );
+
+        if ( node.NodeType == ExpressionType.Equal )
+        {
+            _ir.EmitLoadConst( 0 );
+            _ir.Emit( IROp.Ceq );
+        }
+
+        return true;
+
+        static bool IsNull( Expression expression ) => expression is ConstantExpression { Value: null };
+    }
+
+    /// <summary>
+    /// Lowers a shift where only the value or only the count is nullable, as if both were.
+    /// </summary>
+    private bool TryLowerMixedShift( BinaryExpression node )
+    {
+        var leftIsNullable = Nullable.GetUnderlyingType( node.Left.Type ) != null;
+
+        if ( leftIsNullable == ( Nullable.GetUnderlyingType( node.Right.Type ) != null ) )
+            return false;
+
+        var left = leftIsNullable ? node.Left : Expression.Convert( node.Left, node.Type );
+        var right = leftIsNullable ? Expression.Convert( node.Right, typeof( int? ) ) : node.Right;
+
+        LowerExpression( Expression.MakeBinary( node.NodeType, left, right ) );
+        return true;
     }
 
     private void EmitBinaryOp( ExpressionType nodeType, Type leftType )
@@ -955,8 +1016,10 @@ public class ExpressionLowerer
         }
         else
         {
-            // Relational: any null -> false (resultLocal starts as 0/false)
+            // Relational: any null -> false
             var falseLabel = _ir.DefineLabel();
+
+            ClearLocal( resultLocal, typeof( bool ) );
 
             _ir.Emit( IROp.LoadAddress, tempA );
             _ir.Emit( IROp.Call, _ir.AddOperand( hasValueGetterA ) );
@@ -1016,7 +1079,7 @@ public class ExpressionLowerer
         var endLabel = _ir.DefineLabel();
         var resultLocal = _ir.DeclareLocal( node.Type, "$liftResult" );
 
-        // resultLocal starts as default(Nullable<T>) = null (CLR zero-init)
+        ClearLocal( resultLocal, node.Type );
 
         // if (!tempA.HasValue) goto endLabel (result stays null)
         _ir.Emit( IROp.LoadAddress, tempA );
@@ -1066,6 +1129,8 @@ public class ExpressionLowerer
         //        else                      → result = null
 
         var resultLocal = _ir.DeclareLocal( nullableType, "$liftBoolResult" );
+        ClearLocal( resultLocal, nullableType );
+
         var endLabel = _ir.DefineLabel();
         var checkBLabel = _ir.DefineLabel();
         var checkBothLabel = _ir.DefineLabel();
@@ -1261,9 +1326,10 @@ public class ExpressionLowerer
         // When the operand is nullable (e.g., Negate(decimal?)), node.Method may point
         // to the non-nullable underlying method (e.g., decimal.op_UnaryNegation(decimal)).
         // We must go through the lifted null-propagation path instead of calling the method directly.
+        // A method that takes the nullable itself is not lifted, and is called as it is.
         var operandUnderlying = Nullable.GetUnderlyingType( node.Operand.Type );
 
-        if ( operandUnderlying != null && Nullable.GetUnderlyingType( node.Type ) != null )
+        if ( operandUnderlying != null && Nullable.GetUnderlyingType( node.Type ) != null && ( node.IsLifted || node.Method == null ) )
         {
             LowerLiftedUnary( node, operandUnderlying );
             return;
@@ -1353,7 +1419,7 @@ public class ExpressionLowerer
         var resultLocal = _ir.DeclareLocal( nullableType, "$liftResult" );
         var tempOperand = _ir.DeclareLocal( nullableType, "$liftOp" );
 
-        // resultLocal starts as default(Nullable<T>) = null (CLR zero-init)
+        ClearLocal( resultLocal, nullableType );
 
         // Store operand
         LowerExpression( node.Operand );
@@ -1505,6 +1571,7 @@ public class ExpressionLowerer
         var endLabel = _ir.DefineLabel();
         var srcLocal = _ir.DeclareLocal( sourceNullable, "$convSrc" );
         var resultLocal = _ir.DeclareLocal( targetNullable, "$convResult" );
+        ClearLocal( resultLocal, targetNullable );
 
         LowerExpression( node.Operand );
         _ir.Emit( IROp.StoreLocal, srcLocal );
@@ -2151,6 +2218,16 @@ public class ExpressionLowerer
         }
     }
 
+    /// <summary>
+    /// Sets a local to its default. The CLR does so only once for each call, so that a local in
+    /// a loop still has its value from the round before.
+    /// </summary>
+    private void ClearLocal( int local, Type type )
+    {
+        LowerDefault( Expression.Default( type ) );
+        _ir.Emit( IROp.StoreLocal, local );
+    }
+
     // --- Exception handling ---
 
     private void LowerTryCatch( TryExpression node )
@@ -2503,12 +2580,31 @@ public class ExpressionLowerer
         else
         {
             // Emit sequential test conditions (fallback)
+
+            // Nullables are not compared by one instruction, and a comparison method may take
+            // the values inside them. An Equal node knows how to do both.
+
+            ParameterExpression? nullableValue = null;
+
+            if ( Nullable.GetUnderlyingType( node.SwitchValue.Type ) != null )
+            {
+                nullableValue = Expression.Variable( node.SwitchValue.Type, "$switchValue" );
+                ( _localMap ??= new( 8 ) )[nullableValue] = switchValueLocal;
+            }
+
             for ( var i = 0; i < node.Cases.Count; i++ )
             {
                 var switchCase = node.Cases[i];
 
                 foreach ( var testValue in switchCase.TestValues )
                 {
+                    if ( nullableValue != null )
+                    {
+                        LowerExpression( Expression.Equal( nullableValue, testValue, false, node.Comparison ) );
+                        _ir.Emit( IROp.BranchTrue, caseLabels[i] );
+                        continue;
+                    }
+
                     _ir.Emit( IROp.LoadLocal, switchValueLocal );
 
                     var mayHoldValues = _stackMayHoldValues;
@@ -2585,10 +2681,10 @@ public class ExpressionLowerer
         if ( node.Comparison != null )
             return false;
 
-        // Switch value must be an integer type
-        var switchType = node.SwitchValue.Type;
-        if ( switchType != typeof( int ) && switchType != typeof( byte ) && switchType != typeof( short )
-            && switchType != typeof( sbyte ) && switchType != typeof( ushort ) && !switchType.IsEnum )
+        // Switch value must be an integer that the switch instruction takes, or an enum of one.
+        // An enum can have a 64-bit type, which it does not.
+        if ( Type.GetTypeCode( node.SwitchValue.Type ) is not ( TypeCode.Int32 or TypeCode.UInt32
+            or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Byte or TypeCode.SByte ) )
             return false;
 
         // Collect all test values as integers and map to case labels
@@ -2611,7 +2707,7 @@ public class ExpressionLowerer
                     return false;
                 }
 
-                valueToCase[intValue] = i;
+                valueToCase.TryAdd( intValue, i ); // the first case that matches runs
             }
         }
 
@@ -3102,7 +3198,7 @@ public class ExpressionLowerer
         // Nullable operands must go through the lifted null-propagation path.
         // LowerLiftedArithmetic will extract underlying values, call Math.Pow, then wrap.
         var leftUnderlying = Nullable.GetUnderlyingType( node.Left.Type );
-        if ( leftUnderlying != null )
+        if ( leftUnderlying != null && ( node.IsLifted || node.Method == null ) )
         {
             LowerLiftedBinary( node, leftUnderlying );
             return;
