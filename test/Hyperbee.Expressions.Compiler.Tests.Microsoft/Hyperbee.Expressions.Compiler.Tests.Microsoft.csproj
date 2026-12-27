@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Microsoft's own tests for System.Linq.Expressions, run against this compiler. See README.md
+    for where they come from and how to update them.
+  -->
+  <PropertyGroup>
+    <!-- Pinned, not inherited: there is no test host for netstandard2.1. -->
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
+    <RootNamespace>System.Linq.Expressions.Tests</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>preview</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+
+  <!-- The code is not ours to tidy up. -->
+  <PropertyGroup>
+    <RunAnalyzers>false</RunAnalyzers>
+    <NoWarn>$(NoWarn);CS0067;CS0169;CS0414;CS0618;CS0649;CS1701;CS8632;SYSLIB0050;IL2026</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <!--
+    Theories are not listed ahead of the run, because that copies their data. A test that compares
+    two references to one string would then get two strings.
+  -->
+  <ItemGroup>
+    <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Hyperbee.Expressions.Compiler\Hyperbee.Expressions.Compiler.csproj" />
+  </ItemGroup>
+
+</Project>
