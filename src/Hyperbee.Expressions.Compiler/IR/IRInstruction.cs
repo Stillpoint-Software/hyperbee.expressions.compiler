@@ -25,6 +25,7 @@ public readonly struct IRInstruction
     ///   Box/Unbox       -> index into operand table (Type)
     ///   Convert         -> index into operand table (Type)
     ///   CastClass/IsInst-> index into operand table (Type)
+    ///   Clt/Cgt         -> 1 when the values are floating point, so that one may be NaN
     /// </summary>
     public readonly int Operand;
 

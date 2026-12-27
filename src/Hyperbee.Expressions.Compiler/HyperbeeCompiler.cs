@@ -349,7 +349,7 @@ public static class HyperbeeCompiler
                 return true;
 
             case BinaryExpression b:
-                return NeedsCaptureScanning( b.Left ) || NeedsCaptureScanning( b.Right );
+                return b.Conversion != null || NeedsCaptureScanning( b.Left ) || NeedsCaptureScanning( b.Right );
 
             case UnaryExpression u:
                 return NeedsCaptureScanning( u.Operand );
@@ -459,7 +459,8 @@ public static class HyperbeeCompiler
         switch ( node )
         {
             case BinaryExpression binary:
-                return ScanForNonEmbeddableConstants( binary.Left )
+                return binary.Conversion != null // a lambda
+                    || ScanForNonEmbeddableConstants( binary.Left )
                     || ScanForNonEmbeddableConstants( binary.Right );
 
             case UnaryExpression unary:

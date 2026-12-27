@@ -378,4 +378,19 @@ public class FecKnownIssues
                             Expression.Empty() ) ) ),
                 Expression.Catch( typeof( Exception ), Expression.Constant( 7 ) ) ) );
     }
+
+    // --- Pattern 29: LessThan and GreaterThan compare unsigned values as signed ones ---
+    //
+    // FEC emits `clt` and `cgt` for uint and ulong, where `clt.un` and `cgt.un` are needed.
+
+    [TestMethod]
+    public void Pattern29_LessThan_Unsigned_FecBug()
+    {
+        var a = Expression.Parameter( typeof( uint ), "a" );
+        var b = Expression.Parameter( typeof( uint ), "b" );
+        var lambda = Expression.Lambda<Func<uint, uint, bool>>( Expression.LessThan( a, b ), a, b );
+
+        Assert.IsFalse( FastExpressionCompiler.ExpressionCompiler.CompileFast( lambda )( 0, uint.MaxValue ), "FEC known bug: 0 < uint.MaxValue is false." );
+        Assert.IsTrue( HyperbeeCompiler.Compile( lambda )( 0, uint.MaxValue ) );
+    }
 }

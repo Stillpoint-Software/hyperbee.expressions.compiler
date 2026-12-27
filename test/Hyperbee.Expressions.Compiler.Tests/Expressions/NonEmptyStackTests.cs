@@ -51,6 +51,7 @@ public class NonEmptyStackTests
         ["convert"] = x => Add( Convert( Log( 1 ), typeof( long ) ), Convert( x, typeof( long ) ) ),
         ["nullable"] = x => Add( Convert( Log( 1 ), typeof( int? ) ), Convert( x, typeof( int? ) ) ),
         ["nested in a try"] = x => Add( Log( 1 ), TryFinally( Add( Log( 2 ), x ), Log( 3 ) ) ),
+        ["after code that never runs"] = x => Add( Log( 1 ), Add( SameCaseTwice( Constant( 8 ) ), x ) ),
         ["statement"] = x => x
     };
 
@@ -317,6 +318,72 @@ public class NonEmptyStackTests
             Assign( x, Inner["try, caught"]() ),
             Call( Add( Invoke( read ), Inner["loop"]() ), nameof( ToString ), null ) ) );
     }
+
+    // --- Values that wait while code that never runs is passed ---
+
+    // What each arm of a switch or conditional leaves on the stack has to agree, and an arm that
+    // nothing jumps to has no say in it
+
+    private static readonly Dictionary<string, Func<Expression>> NeverRuns = new()
+    {
+        ["case with the constant of an earlier one"] = () => SameCaseTwice( Constant( 8 ) ),
+        ["the same, with no default to reach"] = () => Switch( Log( 1 ), Constant( 9 ),
+            SwitchCase( Constant( 7 ), Constant( 1 ), Constant( 2 ) ), SwitchCase( Constant( 8 ), Constant( 2 ), Constant( 1 ) ) ),
+        ["the same, first in the switch"] = () => Switch( Log( 3 ), Constant( 9 ),
+            SwitchCase( Constant( 7 ), Constant( 1 ), Constant( 2 ) ), SwitchCase( Constant( 8 ), Constant( 1 ) ), SwitchCase( Constant( 6 ), Constant( 3 ) ) ),
+        ["case with a try"] = () => SameCaseTwice( Inner["try, caught"]() ),
+        ["case with a try and finally"] = () => SameCaseTwice( Inner["try, catch and finally"]() ),
+        ["case with a loop"] = () => SameCaseTwice( Inner["loop"]() ),
+        ["case with a loop and a try"] = () => SameCaseTwice( Inner["loop with a try"]() ),
+        ["case with a jump back"] = () => SameCaseTwice( Inner["goto back"]() ),
+        ["case that returns"] = () => SameCaseTwice( Inner["return"]() ),
+        ["case with the same again"] = () => SameCaseTwice( SameCaseTwice( Constant( 6 ) ) ),
+        ["arms of a test that throws"] = () => Condition( Equal( Log( 1 ), Constant( 1 ) ), Log( 7 ),
+            Condition( Throw( New( typeof( FormatException ) ), typeof( bool ) ), Log( 8 ), Log( 9 ) ) ),
+        ["cases of a value that throws"] = () => Condition( Equal( Log( 1 ), Constant( 1 ) ), Log( 7 ),
+            Switch( Throw( New( typeof( FormatException ) ), typeof( int ) ), Log( 8 ), SwitchCase( Log( 9 ), Constant( 1 ), Constant( 2 ) ) ) )
+    };
+
+    public static IEnumerable<object[]> NeverRunsData()
+        => from dead in NeverRuns.Keys from inner in new[] { "try, caught", "return, not taken", "loop with a try" } select new object[] { dead, inner };
+
+    [TestMethod]
+    [DynamicData( nameof( NeverRunsData ) )]
+    public void WaitingValue_ShouldPassCodeThatNeverRuns( string dead, string inner )
+        => AssertSame( Label( Exit, NeverRunsBefore( dead, inner ) ) );
+
+    [TestMethod]
+    [DynamicData( nameof( NeverRunsData ) )]
+    public void WaitingValue_ShouldPassCodeThatNeverRuns_InASavedFile( string dead, string inner )
+    {
+        var body = Label( Exit, NeverRunsBefore( dead, inner ) );
+
+        Target.Reset();
+        var expected = Lambda<Func<string>>( body ).Compile( preferInterpretation: true )() + Target.Logged;
+
+        var assembly = new PersistedAssemblyBuilder( new AssemblyName( "Saved" ), typeof( object ).Assembly );
+        var type = assembly.DefineDynamicModule( "Saved" ).DefineType( "T", TypeAttributes.Public );
+        HyperbeeCompiler.CompileToMethod( Lambda<Func<string>>( body ), type.DefineMethod( "Run", MethodAttributes.Public | MethodAttributes.Static, typeof( string ), Type.EmptyTypes ) );
+        type.CreateType();
+
+        using var file = new MemoryStream();
+        assembly.Save( file );
+        file.Position = 0;
+
+        Target.Reset();
+        var saved = new System.Runtime.Loader.AssemblyLoadContext( "Saved" ).LoadFromStream( file ).GetType( "T" )!;
+
+        Assert.AreEqual( expected, saved.GetMethod( "Run" )!.Invoke( null, null ) + Target.Logged );
+    }
+
+    private static Expression NeverRunsBefore( string dead, string inner )
+        => Call( Call( typeof( Target ), nameof( Target.Three ), null, Log( 4 ), NeverRuns[dead](), Inner[inner]() ), nameof( ToString ), null );
+
+    // The second case can't be reached, because the first one takes both of the values
+
+    private static Expression SameCaseTwice( Expression body ) => Switch( Log( 1 ), Constant( 9 ),
+        SwitchCase( Constant( 7 ), Constant( 1 ), Constant( 2 ) ),
+        SwitchCase( body, Constant( 1 ) ) );
 
     [TestMethod]
     [DataRow( "try, caught", 9 )]

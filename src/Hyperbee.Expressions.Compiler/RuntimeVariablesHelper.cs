@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
+using Hyperbee.Expressions.Compiler.Lowering;
 
 namespace Hyperbee.Expressions.Compiler;
 
@@ -38,6 +40,23 @@ public static class RuntimeVariablesHelper
             merged[index] = boxes[index] ?? new VariableBox( own, next++ );
 
         return new RuntimeVariablesList( merged );
+    }
+
+    /// <summary>
+    /// Gives a quoted lambda the variables it shares with the code around it. Each becomes the
+    /// field of its box, which is held by a constant.
+    /// </summary>
+    /// <param name="quoted">The lambda as it was written.</param>
+    /// <param name="variables">The variables to replace.</param>
+    /// <param name="boxes">The box of each variable, in the same order.</param>
+    public static Expression ShareVariables( Expression quoted, ParameterExpression[] variables, IStrongBox[] boxes )
+    {
+        var replacements = new Dictionary<ParameterExpression, Expression>( variables.Length );
+
+        for ( var index = 0; index < variables.Length; index++ )
+            replacements[variables[index]] = Expression.Field( Expression.Constant( boxes[index] ), "Value" );
+
+        return new ExpressionLowerer.CaptureRewriter( replacements ).Visit( quoted )!;
     }
 
     private sealed class VariableBox( IRuntimeVariables variables, int index ) : IStrongBox
