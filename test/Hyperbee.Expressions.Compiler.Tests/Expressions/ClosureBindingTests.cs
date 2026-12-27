@@ -409,6 +409,25 @@ public class ClosureBindingTests
         } );
     }
 
+    [TestMethod]
+    [DataRow( null, "lambda_method" )]
+    [DataRow( "Doubled", "Doubled" )]
+    public void Methods_ShouldHaveAName_InAStackTrace( string? name, string expected )
+    {
+        var fail = Throw( Constant( new InvalidOperationException() ), typeof( int ) );
+
+        var direct = Lambda<Func<int>>( fail, name, null ).Compile( CompilerType.Hyperbee );
+        var closure = Lambda<Func<int, Func<int>>>( Lambda<Func<int>>( Add( X, fail ), name, null ), X ).Compile( CompilerType.Hyperbee )( 1 );
+
+        foreach ( var function in new[] { direct, closure } )
+        {
+            Assert.AreEqual( expected, function.Method.Name );
+
+            var exception = Assert.ThrowsExactly<InvalidOperationException>( () => function() );
+            StringAssert.Contains( exception.StackTrace, $"at {expected}(" );
+        }
+    }
+
     public static int CallTwice( Func<int, int> function )
     {
         function( 100 );

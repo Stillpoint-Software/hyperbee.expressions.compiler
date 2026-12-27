@@ -323,7 +323,7 @@ public static class HyperbeeCompiler
         BuildConstantsMapping( ir, needsConstantsArray: true, out var constantIndices, out var constants, captureCount );
 
         var method = new DynamicMethod(
-            string.Empty,
+            lambda.Name ?? DefaultMethodName,
             lambda.ReturnType,
             BuildParameterTypes( lambda, hasConstantsArray: true ),
             typeof( HyperbeeCompiler ),
@@ -333,6 +333,10 @@ public static class HyperbeeCompiler
 
         return new ClosureTemplate( method, lambda.Type, captureCount, constants! );
     }
+
+    // What a stack trace and a profiler show for a lambda without a name
+
+    private const string DefaultMethodName = "lambda_method";
 
     private static Delegate EmitDelegate( IRBuilder ir, LambdaExpression lambda, bool needsConstantsArray )
     {
@@ -351,7 +355,7 @@ public static class HyperbeeCompiler
         var paramTypes = BuildParameterTypes( lambda, hasConstantsArray: true );
 
         var method = new DynamicMethod(
-            string.Empty,
+            lambda.Name ?? DefaultMethodName,
             lambda.ReturnType,
             paramTypes,
             typeof( HyperbeeCompiler ),
