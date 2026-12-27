@@ -31,7 +31,7 @@ public class ExpressionLowerer
     private Dictionary<LabelTarget, (int Label, bool IsMarked)>? _labelMap;
     private Dictionary<LabelTarget, int>? _labelValueLocalMap;
     private Dictionary<ParameterExpression, int>? _strongBoxLocalMap;
-    private Dictionary<LambdaExpression, ClosureInfo>? _closureInfoMap;
+    private Dictionary<LambdaExpression, (ClosureTemplate Template, List<ParameterExpression> Captures)>? _closures;
 
     private int _argOffset;
     private bool _discardResult;
@@ -3586,55 +3586,41 @@ public class ExpressionLowerer
     }
 
     /// <summary>
-    /// Lower a nested lambda expression. For lambdas without captures, compile
-    /// directly with the System compiler and push on stack. For lambdas with
-    /// captures, build a binder delegate that partially applies the StrongBox
-    /// locals to produce a correctly-typed delegate at runtime.
+    /// Lower a nested lambda expression, which leaves its delegate on the stack. One that captures no
+    /// variable is made only once. Any other is bound to its variables each time that this code runs.
     /// </summary>
-    private void LowerNestedLambda( LambdaExpression nestedLambda )
+    private void LowerNestedLambda( LambdaExpression lambda )
     {
         if ( _nestedMethods != null )
         {
-            LowerNestedMethod( nestedLambda );
+            LowerNestedMethod( lambda );
             return;
         }
 
-        // Ensure closure info is prepared (shared with LowerInvoke)
-        var closureInfo = GetOrBuildClosureInfo( nestedLambda );
+        // The same lambda can be in the tree more than once
 
-        if ( closureInfo == null )
+        if ( _closures == null || !_closures.TryGetValue( lambda, out var closure ) )
         {
-            // No captures -- compile directly
-            var compiledDelegate = _nestedCompiler != null ? _nestedCompiler( nestedLambda ) : nestedLambda.Compile();
-            _ir.EmitLoadConst( compiledDelegate );
-        }
-        else
-        {
-            // Has captures -- this lambda is used as a value (not via Invoke).
-            // Build a "binder" delegate that takes StrongBox locals and returns
-            // a correctly-typed delegate.
-            //
-            // Example: inner = Func<int, StrongBox<int>, int>
-            //   binder = Func<StrongBox<int>, Func<int, int>>
-            //     = (box) => (x) => inner(x, box)
-            //
-            // At runtime: load binder, load StrongBox locals, invoke binder.
-            var binder = BuildClosureBinder( nestedLambda, closureInfo );
+            var captures = FindCaptures( lambda );
 
-            // Load the binder delegate
-            _ir.EmitLoadConst( binder );
-
-            // Load each StrongBox local as arguments to the binder
-            foreach ( var capture in closureInfo.Captures )
+            if ( captures.Count == 0 )
             {
-                var boxLocal = _strongBoxLocalMap![capture];
-                _ir.Emit( IROp.LoadLocal, boxLocal );
+                _ir.EmitLoadConst( _nestedCompiler != null ? _nestedCompiler( lambda ) : lambda.Compile() );
+                return;
             }
 
-            // Invoke the binder to produce the correctly-typed delegate
-            var binderInvoke = binder.GetType().GetMethod( "Invoke" )!;
-            _ir.Emit( IROp.CallVirt, _ir.AddOperand( binderInvoke ) );
+            var (parameters, body) = WithEnvironment( lambda, captures );
+
+            closure = (HyperbeeCompiler.CompileClosure( parameters, body, lambda, captures.Count ), captures);
+            ( _closures ??= new( 2 ) )[lambda] = closure;
         }
+
+        // The delegate of the template has a public type, so that any method can call it
+
+        _ir.EmitLoadConst( closure.Template.Bind );
+        LowerEnvironment( closure.Captures, closure.Template.EnvironmentSize );
+        _ir.Emit( IROp.CallVirt, _ir.AddOperand( ClosureTemplate.InvokeBind ) );
+        _ir.Emit( IROp.CastClass, _ir.AddOperand( lambda.Type ) );
     }
 
     // The lambda becomes a static method whose first argument holds its captured variables.
@@ -3643,7 +3629,19 @@ public class ExpressionLowerer
     private void LowerNestedMethod( LambdaExpression lambda )
     {
         var captures = FindCaptures( lambda );
+        var (parameters, body) = WithEnvironment( lambda, captures );
+        var method = _nestedMethods!( parameters, body, lambda.ReturnType );
 
+        LowerEnvironment( captures, captures.Count );
+
+        _ir.Emit( IROp.LoadFunction, _ir.AddOperand( method ) );
+        _ir.Emit( IROp.NewObj, _ir.AddOperand( lambda.Type.GetConstructors()[0] ) );
+    }
+
+    // Gives the lambda a first parameter that holds the boxes of its captured variables
+
+    private static (ParameterExpression[] Parameters, Expression Body) WithEnvironment( LambdaExpression lambda, List<ParameterExpression> captures )
+    {
         var environment = Expression.Parameter( typeof( object[] ), "$environment" );
         var parameters = new ParameterExpression[lambda.Parameters.Count + 1];
 
@@ -3664,7 +3662,7 @@ public class ExpressionLowerer
 
             for ( var i = 0; i < captures.Count; i++ )
             {
-                boxes[i] = Expression.Variable( StrongBoxType( captures[i].Type ), $"$box_{captures[i].Name}" );
+                boxes[i] = Expression.Variable( StrongBoxType( captures[i].Type ), ClosurePrefix + captures[i].Name );
 
                 var value = Expression.Field( boxes[i], "Value" );
                 replacements[captures[i]] = value.Type == captures[i].Type ? value : Expression.Convert( value, captures[i].Type );
@@ -3676,9 +3674,14 @@ public class ExpressionLowerer
             body = Expression.Block( lambda.ReturnType, boxes, expressions );
         }
 
-        var method = _nestedMethods!( parameters, body, lambda.ReturnType );
+        return (parameters, body);
+    }
 
-        _ir.EmitLoadConst( captures.Count );
+    // Leaves an array with the boxes on the stack. It can have room for more.
+
+    private void LowerEnvironment( List<ParameterExpression> captures, int size )
+    {
+        _ir.EmitLoadConst( size );
         _ir.Emit( IROp.NewArray, _ir.AddOperand( typeof( object ) ) );
 
         for ( var i = 0; i < captures.Count; i++ )
@@ -3688,9 +3691,6 @@ public class ExpressionLowerer
             _ir.Emit( IROp.LoadLocal, _strongBoxLocalMap![captures[i]] );
             _ir.Emit( IROp.StoreElement, _ir.AddOperand( typeof( object ) ) );
         }
-
-        _ir.Emit( IROp.LoadFunction, _ir.AddOperand( method ) );
-        _ir.Emit( IROp.NewObj, _ir.AddOperand( lambda.Type.GetConstructors()[0] ) );
     }
 
     // The referenced set is collected in one traversal, so that adding a capture does not add a pass.
@@ -3716,67 +3716,7 @@ public class ExpressionLowerer
     }
 
     /// <summary>
-    /// Build a binder delegate that takes StrongBox locals and returns a delegate
-    /// with the original lambda's signature. The binder partially applies the
-    /// captured variables to the inner compiled delegate.
-    /// </summary>
-    private static Delegate BuildClosureBinder(
-        LambdaExpression nestedLambda,
-        ClosureInfo closureInfo )
-    {
-        // Create parameter expressions for StrongBox parameters (binder's args)
-        var boxParams = new ParameterExpression[closureInfo.Captures.Count];
-        for ( var i = 0; i < closureInfo.Captures.Count; i++ )
-        {
-            var captureType = closureInfo.Captures[i].Type;
-            var strongBoxType = typeof( StrongBox<> ).MakeGenericType( captureType );
-            boxParams[i] = Expression.Parameter( strongBoxType, ClosurePrefix + closureInfo.Captures[i].Name );
-        }
-
-        // Create parameter expressions for the original lambda's parameters
-        var originalParams = new ParameterExpression[nestedLambda.Parameters.Count];
-        for ( var i = 0; i < nestedLambda.Parameters.Count; i++ )
-        {
-            var parameter = nestedLambda.Parameters[i];
-            originalParams[i] = Expression.Parameter( ParameterType( parameter ), parameter.Name );
-        }
-
-        // Build the inner call: closureInfo.CompiledDelegate(originalParams..., boxParams...)
-        var invokeArgs = new Expression[originalParams.Length + boxParams.Length];
-        for ( var i = 0; i < originalParams.Length; i++ )
-            invokeArgs[i] = originalParams[i];
-        for ( var i = 0; i < boxParams.Length; i++ )
-            invokeArgs[originalParams.Length + i] = boxParams[i];
-
-        var innerCall = Expression.Invoke(
-            Expression.Constant( closureInfo.CompiledDelegate ),
-            invokeArgs );
-
-        // Build the inner wrapper lambda with the original signature:
-        //   (originalParams...) => compiledDelegate(originalParams..., boxParams...)
-        var innerWrapper = Expression.Lambda( nestedLambda.Type, innerCall, originalParams );
-
-        // Build the outer binder lambda that takes StrongBox params and returns
-        // the correctly-typed delegate:
-        //   (boxParams...) => innerWrapper
-        //
-        // Determine the binder delegate type: Func<StrongBox<T1>, ..., OriginalDelegateType>
-        var binderParamTypes = new Type[boxParams.Length + 1];
-        for ( var i = 0; i < boxParams.Length; i++ )
-            binderParamTypes[i] = boxParams[i].Type;
-        binderParamTypes[^1] = nestedLambda.Type; // return type = original delegate type
-
-        var binderDelegateType = Expression.GetDelegateType( binderParamTypes );
-        var binderLambda = Expression.Lambda( binderDelegateType, innerWrapper, boxParams );
-
-        // Compile the binder using System compiler (one-time cost at lowering time)
-        return binderLambda.Compile();
-    }
-
-    /// <summary>
     /// Lower an invocation expression (Expression.Invoke).
-    /// For closure lambdas, passes the StrongBox locals as extra arguments.
-    /// For non-closure delegates, calls Invoke normally.
     /// </summary>
     private void LowerInvoke( InvocationExpression node )
     {
@@ -3787,47 +3727,8 @@ public class ExpressionLowerer
             return;
         }
 
-        // Check if this invocation targets a nested lambda that may have closures
-        if ( _nestedMethods == null && node.Expression is LambdaExpression lambdaExpr )
-        {
-            var closureInfo = GetOrBuildClosureInfo( lambdaExpr );
-
-            if ( closureInfo != null )
-            {
-                // Closure lambda: load compiled delegate, args, and StrongBox locals
-                _ir.EmitLoadConst( closureInfo.CompiledDelegate );
-
-                var invokeMethod = closureInfo.CompiledDelegate.GetType().GetMethod( "Invoke" )!;
-
-                // Lower the original arguments
-                var closureWriteBacks = LowerArguments( invokeMethod.GetParameters(), node.Arguments );
-
-                // Load the StrongBox locals for captured variables
-                foreach ( var capture in closureInfo.Captures )
-                {
-                    var boxLocal = _strongBoxLocalMap![capture];
-                    _ir.Emit( IROp.LoadLocal, boxLocal );
-                }
-
-                // Call Invoke on the rewritten delegate type (original params + StrongBox params)
-                _ir.Emit( IROp.CallVirt, _ir.AddOperand( invokeMethod ) );
-                WriteBack( closureWriteBacks );
-                return;
-            }
-
-            // No captures -- compile the lambda directly and invoke
-            var compiledDelegate = _nestedCompiler != null ? _nestedCompiler( lambdaExpr ) : lambdaExpr.Compile();
-            _ir.EmitLoadConst( compiledDelegate );
-
-            var delegateInvokeMethod = compiledDelegate.GetType().GetMethod( "Invoke" )!;
-            var delegateWriteBacks = LowerArguments( delegateInvokeMethod.GetParameters(), node.Arguments );
-
-            _ir.Emit( IROp.CallVirt, _ir.AddOperand( delegateInvokeMethod ) );
-            WriteBack( delegateWriteBacks );
-            return;
-        }
-
-        // An expression is compiled before it can be invoked
+        // A lambda that can't be inlined has a delegate made for it here. An expression is compiled
+        // before it can be invoked.
 
         var target = typeof( LambdaExpression ).IsAssignableFrom( node.Expression.Type )
             ? Expression.Call( node.Expression, node.Expression.Type.GetMethod( nameof( LambdaExpression.Compile ), Type.EmptyTypes )! )
@@ -3836,92 +3737,12 @@ public class ExpressionLowerer
         // Generic delegate invocation -- lower the target and arguments
         LowerExpression( target );
 
-        var invokeMethod2 = target.Type.GetMethod( "Invoke", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance )!;
-        var writeBacks = LowerArguments( invokeMethod2.GetParameters(), node.Arguments );
+        var invokeMethod = target.Type.GetMethod( "Invoke", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance )!;
+        var writeBacks = LowerArguments( invokeMethod.GetParameters(), node.Arguments );
 
-        _ir.Emit( IROp.CallVirt, _ir.AddOperand( invokeMethod2 ) );
+        _ir.Emit( IROp.CallVirt, _ir.AddOperand( invokeMethod ) );
         WriteBack( writeBacks );
     }
-
-    /// <summary>
-    /// Get or build the closure info for a nested lambda. Returns null if the
-    /// lambda has no captured variables and doesn't need closure treatment.
-    /// </summary>
-    private ClosureInfo? GetOrBuildClosureInfo( LambdaExpression lambda )
-    {
-        // Check if already built
-        if ( _closureInfoMap?.TryGetValue( lambda, out var existing ) == true )
-        {
-            return existing;
-        }
-
-        // Find which captured variables this nested lambda references.
-        var innerCaptures = FindCaptures( lambda );
-
-        if ( innerCaptures.Count == 0 )
-        {
-            return null;
-        }
-
-        // Build the closure: rewrite inner lambda to take StrongBox<T> parameters
-        var boxParams = new ParameterExpression[innerCaptures.Count];
-        var boxTypes = new Type[innerCaptures.Count];
-
-        for ( var i = 0; i < innerCaptures.Count; i++ )
-        {
-            var strongBoxType = typeof( StrongBox<> ).MakeGenericType( innerCaptures[i].Type );
-            boxParams[i] = Expression.Parameter( strongBoxType, ClosurePrefix + innerCaptures[i].Name );
-            boxTypes[i] = strongBoxType;
-        }
-
-        // Build a mapping from captured variable to StrongBox<T>.Value access
-        var replacements = new Dictionary<ParameterExpression, Expression>( innerCaptures.Count );
-        for ( var i = 0; i < innerCaptures.Count; i++ )
-        {
-            var valueField = boxTypes[i].GetField( "Value" )!;
-            replacements[innerCaptures[i]] = Expression.Field( boxParams[i], valueField );
-        }
-
-        // Rewrite the inner lambda body to use StrongBox parameters
-        var rewrittenBody = (Expression) new CaptureRewriter( replacements ).Visit( lambda.Body )!;
-
-        // Build a new lambda that takes the original params + StrongBox params
-        var allParams = new List<ParameterExpression>( lambda.Parameters.Count + innerCaptures.Count );
-        allParams.AddRange( lambda.Parameters );
-        allParams.AddRange( boxParams );
-
-        // If the original lambda has a void return type but the rewritten body has
-        // a non-void type, wrap in a void block to discard the value.
-        var originalReturnType = lambda.ReturnType;
-        if ( originalReturnType == typeof( void ) && rewrittenBody.Type != typeof( void ) )
-        {
-            rewrittenBody = Expression.Block( typeof( void ), rewrittenBody );
-        }
-
-        // Build the correct delegate type that matches the original return type
-        // but includes the extra StrongBox parameters.
-        //
-        // Func and Action have room for 16 parameters, and none of them by reference. For any other
-        // signature this makes a delegate type.
-        var signature = new Type[allParams.Count + 1];
-        for ( var i = 0; i < allParams.Count; i++ )
-            signature[i] = ParameterType( allParams[i] );
-        signature[^1] = originalReturnType;
-
-        var delegateType = Expression.GetDelegateType( signature );
-
-        // Create and compile the rewritten lambda with explicit delegate type
-        var rewrittenLambda = Expression.Lambda( delegateType, rewrittenBody, allParams );
-        var compiledInner = _nestedCompiler != null ? _nestedCompiler( rewrittenLambda ) : rewrittenLambda.Compile();
-
-        var closureInfo = new ClosureInfo( compiledInner, innerCaptures );
-        _closureInfoMap ??= new( 2 );
-        _closureInfoMap[lambda] = closureInfo;
-        return closureInfo;
-    }
-
-    private static Type ParameterType( ParameterExpression parameter ) =>
-        parameter.IsByRef ? parameter.Type.MakeByRefType() : parameter.Type;
 
     /// <summary>
     /// Collect every <see cref="ParameterExpression"/> referenced anywhere in an
@@ -4015,12 +3836,6 @@ public class ExpressionLowerer
 
         return depth;
     }
-
-    /// <summary>
-    /// Contains info about a compiled closure: the inner delegate and which
-    /// captured variables it needs as StrongBox arguments.
-    /// </summary>
-    private record ClosureInfo( Delegate CompiledDelegate, List<ParameterExpression> Captures );
 
     /// <summary>
     /// An ExpressionVisitor that replaces captured ParameterExpression references

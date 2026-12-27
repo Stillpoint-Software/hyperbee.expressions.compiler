@@ -14,108 +14,85 @@ public static class PeepholePass
     /// </summary>
     public static bool Run( IRBuilder ir )
     {
-        var modified = false;
         var instructions = ir.InstructionList;
+        var count = instructions.Count;
 
-        for ( var i = 0; i < instructions.Count - 1; i++ )
+        // What stays moves down over what goes, in one sweep. To take each one out of the list would
+        // move all that follow it every time, which adds up in a large body.
+
+        var read = 0;
+        var write = 0;
+        var modified = false;
+
+        while ( read < count - 1 )
         {
-            var a = instructions[i];
-            var b = instructions[i + 1];
+            var a = instructions[read];
+            var b = instructions[read + 1];
 
             // Pattern 1: StoreLocal X; LoadLocal X -> Dup; StoreLocal X
             // Saves an unnecessary reload from the local variable slot.
             if ( a.Op == IROp.StoreLocal && b.Op == IROp.LoadLocal && a.Operand == b.Operand )
             {
-                ir.InsertAt( i, new IRInstruction( IROp.Dup ) );
-                ir.RemoveAt( i + 2 ); // remove the LoadLocal
+                instructions[write++] = new IRInstruction( IROp.Dup );
+                instructions[++read] = a; // looked at again, with what follows it
                 modified = true;
                 continue;
             }
 
-            // Pattern 2: LoadConst; Pop -> remove both (dead constant load)
-            if ( ( a.Op == IROp.LoadConst || a.Op == IROp.LoadInt ) && b.Op == IROp.Pop )
+            // Pattern 2: Load; Pop -> remove both (dead load, or a pointless duplicate)
+            if ( b.Op == IROp.Pop && a.Op is (IROp.LoadConst or IROp.LoadInt or IROp.LoadNull or IROp.LoadLocal or IROp.Dup) )
             {
-                ir.RemoveAt( i );
-                ir.RemoveAt( i ); // b is now at position i
-                i--;
-                modified = true;
+                read += 2;
                 continue;
             }
 
-            // Pattern 3: LoadNull; Pop -> remove both (dead null load)
-            if ( a.Op == IROp.LoadNull && b.Op == IROp.Pop )
-            {
-                ir.RemoveAt( i );
-                ir.RemoveAt( i );
-                i--;
-                modified = true;
-                continue;
-            }
-
-            // Pattern 4: Box T; UnboxAny T -> nop (identity roundtrip when same operand)
+            // Pattern 3: Box T; UnboxAny T -> nop (identity roundtrip when same operand)
             if ( a.Op == IROp.Box && b.Op == IROp.UnboxAny && a.Operand == b.Operand )
             {
-                ir.RemoveAt( i );
-                ir.RemoveAt( i );
-                i--;
-                modified = true;
+                read += 2;
                 continue;
             }
 
-            // Pattern 5: LoadLocal X; Pop -> remove both (dead local load)
-            if ( a.Op == IROp.LoadLocal && b.Op == IROp.Pop )
+            // Pattern 4: Branch to next instruction -> remove (branch to fallthrough)
+            if ( a.Op == IROp.Branch && b.Op == IROp.Label && b.Operand == a.Operand )
             {
-                ir.RemoveAt( i );
-                ir.RemoveAt( i );
-                i--;
-                modified = true;
+                read++;
                 continue;
             }
 
-            // Pattern 6: Dup; Pop -> remove both (pointless duplicate)
-            if ( a.Op == IROp.Dup && b.Op == IROp.Pop )
-            {
-                ir.RemoveAt( i );
-                ir.RemoveAt( i );
-                i--;
-                modified = true;
-                continue;
-            }
-
-            // Pattern 7: Branch to next instruction -> remove (branch to fallthrough)
-            if ( a.Op == IROp.Branch && i + 1 < instructions.Count
-                && b.Op == IROp.Label && b.Operand == a.Operand )
-            {
-                ir.RemoveAt( i );
-                i--;
-                modified = true;
-                continue;
-            }
-
-            // Pattern 8: Dup; StoreLocal X; Pop -> StoreLocal X
+            // Pattern 5: Dup; StoreLocal X; Pop -> StoreLocal X
             // When an assignment's value is duplicated for "returns a value" semantics
             // but the caller immediately discards it (e.g. block in void context).
             if ( a.Op == IROp.Dup && b.Op == IROp.StoreLocal
-                && i + 2 < instructions.Count
-                && instructions[i + 2].Op == IROp.Pop )
+                && read + 2 < count
+                && instructions[read + 2].Op == IROp.Pop )
             {
-                ir.RemoveAt( i + 2 ); // remove Pop
-                ir.RemoveAt( i );     // remove Dup (StoreLocal shifts to i)
-                i--;
-                modified = true;
+                read += 2;
+                instructions[read] = b; // looked at again, with what follows it
                 continue;
             }
 
-            // Pattern 9: Comparison + BranchTrue/BranchFalse -> fused branch opcode
+            // Pattern 6: Comparison + BranchTrue/BranchFalse -> fused branch opcode
             // Maps 2-instruction compare-then-branch into a single CIL fused branch.
             var fused = TryFuseComparisonBranch( a, b.Op );
             if ( fused != IROp.Nop )
             {
-                ir.ReplaceAt( i, new IRInstruction( fused, b.Operand ) );
-                ir.RemoveAt( i + 1 );
-                modified = true;
+                instructions[write++] = new IRInstruction( fused, b.Operand );
+                read += 2;
                 continue;
             }
+
+            instructions[write++] = a;
+            read++;
+        }
+
+        if ( read < count )
+            instructions[write++] = instructions[read];
+
+        if ( write < count )
+        {
+            instructions.RemoveRange( write, count - write );
+            modified = true;
         }
 
         return RemoveEmptyJumps( ir ) || modified;

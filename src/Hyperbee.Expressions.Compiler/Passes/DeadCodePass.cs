@@ -13,38 +13,33 @@ public static class DeadCodePass
     /// </summary>
     public static bool Run( IRBuilder ir )
     {
-        var modified = false;
         var instructions = ir.InstructionList;
+        var isReachable = true;
+        var write = 0;
 
-        for ( var i = 0; i < instructions.Count - 1; i++ )
+        // What stays moves down over what goes, so that the list is changed only once
+
+        for ( var read = 0; read < instructions.Count; read++ )
         {
-            var op = instructions[i].Op;
+            var instruction = instructions[read];
 
-            if ( op is not (IROp.Branch or IROp.Ret or IROp.Throw or IROp.Leave or IROp.Rethrow) )
+            if ( IsBlockBoundary( instruction.Op ) )
+                isReachable = true;
+
+            if ( !isReachable )
                 continue;
 
-            // Remove all instructions between this terminator and the next
-            // label or exception block boundary.
-            var j = i + 1;
-            while ( j < instructions.Count && !IsBlockBoundary( instructions[j].Op ) )
-            {
-                j++;
-            }
+            instructions[write++] = instruction;
 
-            if ( j <= i + 1 )
-                continue;
-
-            // Remove instructions from i+1 to j-1 (exclusive of j)
-            var removeCount = j - (i + 1);
-            for ( var k = 0; k < removeCount; k++ )
-            {
-                ir.RemoveAt( i + 1 );
-            }
-
-            modified = true;
+            if ( instruction.Op is IROp.Branch or IROp.Ret or IROp.Throw or IROp.Leave or IROp.Rethrow )
+                isReachable = false;
         }
 
-        return modified;
+        if ( write == instructions.Count )
+            return false;
+
+        instructions.RemoveRange( write, instructions.Count - write );
+        return true;
     }
 
     private static bool IsBlockBoundary( IROp op )
