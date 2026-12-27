@@ -93,9 +93,9 @@ public enum IROp : byte
     BranchGreaterThan,      // bgt   (Cgt + BranchTrue)
     BranchGreaterThanUn,    // bgt.un (CgtUn + BranchTrue)
     BranchGreaterEqual,     // bge   (Clt + BranchFalse)
-    BranchGreaterEqualUn,   // bge.un (CltUn + BranchFalse)
+    BranchGreaterEqualUn,   // bge.un (CltUn + BranchFalse, or Clt of floats)
     BranchLessEqual,        // ble   (Cgt + BranchFalse)
-    BranchLessEqualUn,      // ble.un (CgtUn + BranchFalse)
+    BranchLessEqualUn,      // ble.un (CgtUn + BranchFalse, or Cgt of floats)
 
     Switch,                 // CIL switch jump table (operand -> int[] of label indices in operand table)
 

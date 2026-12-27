@@ -874,12 +874,12 @@ public class ExpressionLowerer
             case ExpressionType.LessThan:
                 // For floats: clt (ordered) returns false when either operand is NaN — correct behavior
                 // For unsigned: clt.un for proper unsigned comparison
-                _ir.Emit( IsUnsigned( leftType ) ? IROp.CltUn : IROp.Clt );
+                _ir.Emit( IsUnsigned( leftType ) ? IROp.CltUn : IROp.Clt, IsFloatingPoint( leftType ) ? 1 : 0 );
                 break;
             case ExpressionType.GreaterThan:
                 // For floats: cgt (ordered) returns false when either operand is NaN — correct behavior
                 // For unsigned: cgt.un for proper unsigned comparison
-                _ir.Emit( IsUnsigned( leftType ) ? IROp.CgtUn : IROp.Cgt );
+                _ir.Emit( IsUnsigned( leftType ) ? IROp.CgtUn : IROp.Cgt, IsFloatingPoint( leftType ) ? 1 : 0 );
                 break;
             case ExpressionType.LessThanOrEqual:
                 // cgt.un: for float (NaN returns false) and unsigned types

@@ -78,8 +78,7 @@ public class QuotedVariableTests
             var sum = Variable( typeof( int ), "sum" );
             return Block( [sum], ForEach( Constant( new[] { 1, 2, 3 } ), x, AddAssign( sum, Run( Multiply( x, x ) ) ) ), sum );
         }, 14),
-        ["variable of a loop in the quoted lambda"] = (() => WithX( x => Run( Block(
-            ForEach( Constant( new[] { 1, 2 } ), Variable( typeof( int ), "y" ), AddAssign( x, Constant( 1 ) ) ), x ) ) ), 7),
+        ["loop in the quoted lambda"] = (() => LoopInQuote( loop => loop.Reduce() ), 8),
         ["async"] = (() => WithX( x => Await( BlockAsync( Pause(), Add( Run( x ), Constant( 1 ) ) ) ) ), 6),
         ["async, variable of the block"] = (() =>
         {
@@ -94,6 +93,18 @@ public class QuotedVariableTests
         from name in Cases.Keys
         from compiler in new[] { CompilerType.System, CompilerType.Hyperbee }
         select new object[] { name, compiler };
+
+    // The System compiler can't find the variable of a loop in a quoted lambda unless the loop is reduced
+
+    [TestMethod]
+    public void Quote_ShouldShareVariables_WithALoopThatIsNotReduced()
+        => Assert.AreEqual( 8, Lambda<Func<int>>( LoopInQuote( loop => loop ) ).Compile( CompilerType.Hyperbee )() );
+
+    private static Expression LoopInQuote( Func<Expression, Expression> prepare ) => WithX( x =>
+    {
+        var y = Variable( typeof( int ), "y" );
+        return Run( Block( prepare( ForEach( Constant( new[] { 1, 2 } ), y, AddAssign( x, y ) ) ), x ) );
+    } );
 
     [TestMethod]
     [DynamicData( nameof( Data ) )]

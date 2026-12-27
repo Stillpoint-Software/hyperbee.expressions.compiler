@@ -107,7 +107,7 @@ public static class PeepholePass
 
             // Pattern 9: Comparison + BranchTrue/BranchFalse -> fused branch opcode
             // Maps 2-instruction compare-then-branch into a single CIL fused branch.
-            var fused = TryFuseComparisonBranch( a.Op, b.Op );
+            var fused = TryFuseComparisonBranch( a, b.Op );
             if ( fused != IROp.Nop )
             {
                 ir.ReplaceAt( i, new IRInstruction( fused, b.Operand ) );
@@ -124,10 +124,16 @@ public static class PeepholePass
     /// Returns the fused IROp for a comparison followed by a conditional branch,
     /// or IROp.Nop if no fusion is possible.
     /// </summary>
-    private static IROp TryFuseComparisonBranch( IROp compare, IROp branch )
+    private static IROp TryFuseComparisonBranch( IRInstruction compare, IROp branch )
     {
-        return (compare, branch) switch
+        // With NaN, neither < nor >= is true. The unordered jump is taken for NaN, as the
+        // branch is when the comparison is false. For integers it would compare as unsigned.
+        var mayBeNaN = compare.Op is (IROp.Clt or IROp.Cgt) && compare.Operand != 0;
+
+        return (compare.Op, branch) switch
         {
+            (IROp.Clt, IROp.BranchFalse) when mayBeNaN => IROp.BranchGreaterEqualUn,
+            (IROp.Cgt, IROp.BranchFalse) when mayBeNaN => IROp.BranchLessEqualUn,
             (IROp.Ceq, IROp.BranchTrue)    => IROp.BranchEqual,
             (IROp.Ceq, IROp.BranchFalse)   => IROp.BranchNotEqual,
             (IROp.Clt, IROp.BranchTrue)    => IROp.BranchLessThan,
