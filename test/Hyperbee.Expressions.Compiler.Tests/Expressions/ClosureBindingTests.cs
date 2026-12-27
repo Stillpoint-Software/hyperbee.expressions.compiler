@@ -288,6 +288,127 @@ public class ClosureBindingTests
         Assert.AreEqual( -400 - 200, function( -400 ) ); // both calls add 100
     }
 
+    // The compiler makes the first closures of a lambda in another way than the ones after them
+
+    private const int Many = 100;
+
+    private static readonly ParameterExpression[] Numbers = [.. Enumerable.Range( 0, 6 ).Select( i => Parameter( typeof( int ), $"n{i}" ) )];
+
+    [TestMethod]
+    [DynamicData( nameof( Compilers ) )]
+    public void ManyPairsOfClosures_ShouldEachShareTheirVariable( string compiler )
+    {
+        var pair = Run<Func<int, Func<int>[]>>( compiler, Lambda<Func<int, Func<int>[]>>(
+            NewArrayInit( typeof( Func<int> ), Lambda<Func<int>>( PreIncrementAssign( X ) ), Lambda<Func<int>>( AddAssign( X, Constant( 10 ) ) ), Lambda<Func<int>>( X ) ),
+            X ) );
+
+        var pairs = Enumerable.Range( 0, Many ).Select( i => pair( i * 1000 ) ).ToArray();
+
+        for ( var i = 0; i < Many; i++ )
+        {
+            Assert.AreEqual( i * 1000 + 1, pairs[i][0]() );
+            Assert.AreEqual( i * 1000 + 11, pairs[i][1]() );
+            Assert.AreEqual( i * 1000 + 12, pairs[i][0]() );
+            Assert.AreEqual( i * 1000 + 12, pairs[i][2]() );
+        }
+    }
+
+    public delegate int Custom( int value );
+
+    public static IEnumerable<object[]> DelegateTypes() =>
+        from type in new[]
+        {
+            typeof( Func<int> ), typeof( Func<int, int> ), typeof( Func<int, int, int> ), typeof( Func<int, int, int, int> ),
+            typeof( Func<int, int, int, int, int> ), typeof( Func<int, int, int, int, int, int> ),
+            typeof( Action ), typeof( Action<int> ), typeof( Action<int, int> ), typeof( Action<int, int, int> ),
+            typeof( Action<int, int, int, int> ), typeof( Action<int, int, int, int, int> ), typeof( Custom )
+        }
+        from compiler in Compilers
+        select new object[] { type, compiler[0] };
+
+    [TestMethod]
+    [DynamicData( nameof( DelegateTypes ) )]
+    public void ManyClosures_ShouldBindEachDelegateType( Type type, string compiler )
+    {
+        // The variable gets each argument at its own digit, and a constant that is an object
+
+        var list = Constant( new List<int> { 1, 2, 3 } );
+        var parameters = Numbers[..type.GetMethod( "Invoke" )!.GetParameters().Length];
+        var sum = parameters.Aggregate<ParameterExpression, Expression>( compiler == "Method" ? Constant( 3 ) : Property( list, "Count" ), ( left, right ) => Add( Multiply( left, Constant( 10 ) ), right ) );
+
+        var make = Run<Func<int, Func<int>, Delegate[]>>( compiler, Lambda<Func<int, Func<int>, Delegate[]>>(
+            NewArrayInit( typeof( Delegate ), Lambda( type, AddAssign( X, sum ), parameters ), Lambda<Func<int>>( X ) ),
+            X, Parameter( typeof( Func<int> ) ) ) );
+
+        var made = Enumerable.Range( 0, Many ).Select( i => make( i * 1_000_000, null! ) ).ToArray();
+        var arguments = Enumerable.Range( 1, parameters.Length ).Select( n => (object) n ).ToArray();
+        var expected = arguments.Aggregate( 3, ( left, right ) => left * 10 + (int) right );
+
+        for ( var i = 0; i < Many; i++ )
+        {
+            Assert.AreEqual( type, made[i][0].GetType() );
+
+            var result = made[i][0].DynamicInvoke( arguments );
+
+            if ( result != null )
+                Assert.AreEqual( i * 1_000_000 + expected, result );
+
+            Assert.AreEqual( i * 1_000_000 + expected, ( (Func<int>) made[i][1] )() );
+        }
+    }
+
+    [TestMethod]
+    [DynamicData( nameof( Compilers ) )]
+    public void ManyClosures_ShouldTakeOtherTypes( string compiler )
+    {
+        var text = Parameter( typeof( string ), "text" );
+        var amount = Parameter( typeof( decimal? ), "amount" );
+        var concat = typeof( string ).GetMethod( nameof( string.Concat ), [typeof( object ), typeof( object )] )!;
+
+        var make = Run<Func<string, Func<decimal?, string>>>( compiler, Lambda<Func<string, Func<decimal?, string>>>(
+            Lambda<Func<decimal?, string>>( Assign( text, Call( concat, text, Convert( amount, typeof( object ) ) ) ), amount ), text ) );
+
+        for ( var i = 0; i < Many; i++ )
+        {
+            var function = make( $"a{i}:" );
+
+            Assert.AreEqual( $"a{i}:5", function( 5 ) );
+            Assert.AreEqual( $"a{i}:5", function( null ) );
+        }
+    }
+
+    [TestMethod]
+    [DynamicData( nameof( Compilers ) )]
+    public void ManyClosures_ShouldThrowTheSameException( string compiler )
+    {
+        var make = Run<Func<int, Func<int, int>>>( compiler, Lambda<Func<int, Func<int, int>>>( Lambda<Func<int, int>>( Divide( Y, PostDecrementAssign( X ) ), Y ), X ) );
+
+        for ( var i = 0; i < Many; i++ )
+        {
+            var function = make( 1 );
+
+            Assert.AreEqual( 8, function( 8 ) );
+            Assert.ThrowsExactly<DivideByZeroException>( () => function( 8 ) );
+            Assert.AreEqual( -8, function( 8 ) );
+        }
+    }
+
+    [TestMethod]
+    [DataRow( CompilerType.System )]
+    [DataRow( CompilerType.Hyperbee )]
+    public void ManyClosures_ShouldBindOnManyThreads( CompilerType compilerType )
+    {
+        var make = Lambda<Func<int, Func<int, int>>>( Lambda<Func<int, int>>( AddAssign( X, Y ), Y ), X ).Compile( compilerType );
+
+        Parallel.For( 0, 10_000, i =>
+        {
+            var function = make( i );
+
+            Assert.AreEqual( i + 1, function( 1 ) );
+            Assert.AreEqual( i + 3, function( 2 ) );
+        } );
+    }
+
     public static int CallTwice( Func<int, int> function )
     {
         function( 100 );

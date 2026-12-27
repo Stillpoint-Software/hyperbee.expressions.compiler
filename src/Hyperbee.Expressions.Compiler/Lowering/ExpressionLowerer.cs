@@ -28,8 +28,7 @@ public class ExpressionLowerer
 
     // Lazy-initialized maps: avoid allocation overhead for simple expressions
     private Dictionary<ParameterExpression, int>? _localMap;
-    private Dictionary<LabelTarget, (int Label, bool IsMarked)>? _labelMap;
-    private Dictionary<LabelTarget, int>? _labelValueLocalMap;
+    private Dictionary<LabelTarget, LabelState>? _labelMap;
     private Dictionary<ParameterExpression, int>? _strongBoxLocalMap;
     private Dictionary<LambdaExpression, (ClosureTemplate Template, List<ParameterExpression> Captures)>? _closures;
 
@@ -360,7 +359,7 @@ public class ExpressionLowerer
             case ExpressionType.Label:
             case ExpressionType.Loop:
             case ExpressionType.Switch:
-                var start = _ir.Instructions.Count;
+                var start = _ir.InstructionList.Count;
                 var emptyStackCount = _emptyStackCount;
 
                 LowerNode( node );
@@ -2120,7 +2119,10 @@ public class ExpressionLowerer
         }
         finally
         {
-            PopScope( mark, node.Variables );
+            // Nothing comes after the body itself
+
+            if ( _depth > 1 )
+                PopScope( mark, node.Variables );
         }
     }
 
@@ -2569,26 +2571,40 @@ public class ExpressionLowerer
 
     // --- Goto / Label ---
 
-    private int GetOrCreateLabel( LabelTarget target )
+    // What is known about a label. The value of a jump is in a local, which is made on first use.
+
+    private sealed class LabelState
+    {
+        public int Label;
+        public bool IsMarked;
+        public int ValueLocal = -1;
+    }
+
+    private LabelState GetOrCreateLabel( LabelTarget target )
     {
         _labelMap ??= new( 4 );
 
-        if ( !_labelMap.TryGetValue( target, out var known ) )
-            _labelMap[target] = known = (_ir.DefineLabel(), false);
+        if ( !_labelMap.TryGetValue( target, out var state ) )
+            _labelMap[target] = state = new LabelState { Label = _ir.DefineLabel() };
 
-        return known.Label;
+        return state;
     }
 
     /// <summary>
     /// Gives the label for a place that defines the target. The same target can be defined again, where
     /// the first place is out of scope, so a label that has its place already is replaced by a new one.
     /// </summary>
-    private int DefineLabel( LabelTarget target )
+    private LabelState DefineLabel( LabelTarget target )
     {
-        if ( _labelMap != null && _labelMap.TryGetValue( target, out var known ) && known.IsMarked )
-            _labelMap.Remove( target );
+        var state = GetOrCreateLabel( target );
 
-        return GetOrCreateLabel( target );
+        if ( state.IsMarked )
+        {
+            state.Label = _ir.DefineLabel();
+            state.IsMarked = false;
+        }
+
+        return state;
     }
 
     // The labels directly in a block can be jumped to from anywhere in it, so they are defined on
@@ -2646,10 +2662,10 @@ public class ExpressionLowerer
         return false;
     }
 
-    private void MarkLabel( LabelTarget target, int label )
+    private void MarkLabel( LabelState state )
     {
-        _ir.MarkLabel( label );
-        _labelMap![target] = (label, true);
+        _ir.MarkLabel( state.Label );
+        state.IsMarked = true;
     }
 
     /// <summary>
@@ -2657,23 +2673,20 @@ public class ExpressionLowerer
     /// </summary>
     private void LowerInlinedBody( Expression body )
     {
-        var (labels, values, open) = (_labelMap, _labelValueLocalMap, _openLabels);
-        (_labelMap, _labelValueLocalMap, _openLabels) = (null, null, null);
+        var (labels, open) = (_labelMap, _openLabels);
+        (_labelMap, _openLabels) = (null, null);
 
         LowerExpression( body );
 
-        (_labelMap, _labelValueLocalMap, _openLabels) = (labels, values, open);
+        (_labelMap, _openLabels) = (labels, open);
     }
 
-    private int GetOrCreateLabelValueLocal( LabelTarget target )
+    private int ValueLocal( LabelState state, LabelTarget target )
     {
-        _labelValueLocalMap ??= new( 4 );
-        if ( !_labelValueLocalMap.TryGetValue( target, out var localIndex ) )
-        {
-            localIndex = _ir.DeclareLocal( target.Type, $"$label_{target.Name}" );
-            _labelValueLocalMap[target] = localIndex;
-        }
-        return localIndex;
+        if ( state.ValueLocal < 0 )
+            state.ValueLocal = _ir.DeclareLocal( target.Type, $"$label_{target.Name}" );
+
+        return state.ValueLocal;
     }
 
     private void LowerGoto( GotoExpression node )
@@ -2681,7 +2694,7 @@ public class ExpressionLowerer
         if ( !_hasUnusualJump && !IsOpenLabel( node.Target ) )
             _hasUnusualJump = true;
 
-        var labelIndex = GetOrCreateLabel( node.Target );
+        var state = GetOrCreateLabel( node.Target );
 
         // If the goto carries a value, store it in the label's value local. A void label has no use for it.
         if ( node.Value != null )
@@ -2689,7 +2702,7 @@ public class ExpressionLowerer
             LowerExpression( node.Value );
 
             if ( node.Target.Type != typeof( void ) )
-                _ir.Emit( IROp.StoreLocal, GetOrCreateLabelValueLocal( node.Target ) );
+                _ir.Emit( IROp.StoreLocal, ValueLocal( state, node.Target ) );
             else if ( node.Value.Type != typeof( void ) )
                 _ir.Emit( IROp.Pop );
         }
@@ -2698,7 +2711,7 @@ public class ExpressionLowerer
             _ir.Emit( IROp.ClearStack );
 
         // Emit branch (or leave if inside try/catch -- StackSpillPass handles this)
-        _ir.Emit( IROp.Branch, labelIndex );
+        _ir.Emit( IROp.Branch, state.Label );
     }
 
     private void LowerLabel( LabelExpression node )
@@ -2710,11 +2723,11 @@ public class ExpressionLowerer
 
         _blockLabel = null;
 
-        var labelIndex = DefineLabel( node.Target );
+        var state = DefineLabel( node.Target );
 
         if ( node.Target.Type != typeof( void ) )
         {
-            var valueLocal = GetOrCreateLabelValueLocal( node.Target );
+            var valueLocal = ValueLocal( state, node.Target );
 
             if ( node.DefaultValue != null )
             {
@@ -2725,7 +2738,7 @@ public class ExpressionLowerer
             }
 
             // Mark the label (Goto targets arrive here, skipping default store)
-            MarkLabel( node.Target, labelIndex );
+            MarkLabel( state );
 
             // Load the value
             _ir.Emit( IROp.LoadLocal, valueLocal );
@@ -2741,7 +2754,7 @@ public class ExpressionLowerer
                     _ir.Emit( IROp.Pop );
             }
 
-            MarkLabel( node.Target, labelIndex );
+            MarkLabel( state );
         }
     }
 
@@ -2751,34 +2764,29 @@ public class ExpressionLowerer
     {
         var openLabels = _openLabels?.Count ?? 0;
 
-        // Allocate labels for continue (top of loop) and break (after loop)
+        // Allocate labels for continue (top of loop) and break (after loop). Without a target,
+        // nothing can break out.
+        LabelState? breakState = null;
         int continueLabel;
+
         if ( node.ContinueLabel != null )
         {
-            continueLabel = DefineLabel( node.ContinueLabel );
+            var continueState = DefineLabel( node.ContinueLabel );
+            continueLabel = continueState.Label;
             OpenLabel( node.ContinueLabel );
+            MarkLabel( continueState );
         }
         else
         {
             continueLabel = _ir.DefineLabel();
+            _ir.MarkLabel( continueLabel );
         }
 
-        int breakLabel;
         if ( node.BreakLabel != null )
         {
-            breakLabel = DefineLabel( node.BreakLabel );
+            breakState = DefineLabel( node.BreakLabel );
             OpenLabel( node.BreakLabel );
         }
-        else
-        {
-            breakLabel = _ir.DefineLabel();
-        }
-
-        // continueLabel:
-        if ( node.ContinueLabel != null )
-            MarkLabel( node.ContinueLabel, continueLabel );
-        else
-            _ir.MarkLabel( continueLabel );
 
         // Lower body
         LowerExpression( node.Body );
@@ -2794,18 +2802,14 @@ public class ExpressionLowerer
         // Branch back to continue label
         _ir.Emit( IROp.Branch, continueLabel );
 
-        // breakLabel:
-        if ( node.BreakLabel != null )
-            MarkLabel( node.BreakLabel, breakLabel );
-        else
-            _ir.MarkLabel( breakLabel );
+        if ( breakState == null )
+            return;
+
+        MarkLabel( breakState );
 
         // If the loop has a non-void break label, load the value
-        if ( node.BreakLabel != null && node.BreakLabel.Type != typeof( void ) )
-        {
-            var valueLocal = GetOrCreateLabelValueLocal( node.BreakLabel );
-            _ir.Emit( IROp.LoadLocal, valueLocal );
-        }
+        if ( node.BreakLabel!.Type != typeof( void ) )
+            _ir.Emit( IROp.LoadLocal, ValueLocal( breakState, node.BreakLabel ) );
     }
 
     // --- Switch ---

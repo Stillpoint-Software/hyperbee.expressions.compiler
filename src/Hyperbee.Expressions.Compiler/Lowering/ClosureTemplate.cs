@@ -7,8 +7,17 @@ namespace Hyperbee.Expressions.Compiler.Lowering;
 /// A compiled lambda that captures variables. It is compiled once, and bound each time that the code
 /// around it runs.
 /// </summary>
+/// <remarks>
+/// The runtime can bind the method itself, which takes it about as long as 200 calls of a small lambda.
+/// A wrapper is made more than ten times faster, but adds a call to each call. Code that makes a closure
+/// once may call it a million times, and code that makes one in a loop mostly calls each a few times. So
+/// the first closures are bound by the runtime, and the ones after that are wrappers.
+/// </remarks>
 internal sealed class ClosureTemplate
 {
+    /// <summary>How many closures the runtime binds.</summary>
+    internal const int DirectCount = 32;
+
     /// <summary>The method that calls <see cref="Bind"/>.</summary>
     public static readonly MethodInfo InvokeBind = typeof( Func<object[], Delegate> ).GetMethod( "Invoke" )!;
 
@@ -16,6 +25,9 @@ internal sealed class ClosureTemplate
     private readonly Type _delegateType;
     private readonly int _captureCount;
     private readonly object[] _constants;
+
+    private int _count;
+    private Func<object[], Delegate>? _wrap;
 
     public ClosureTemplate( DynamicMethod method, Type delegateType, int captureCount, object[] constants )
     {
@@ -41,7 +53,17 @@ internal sealed class ClosureTemplate
 
     private Delegate CreateDelegate( object[] environment )
     {
-        _constants.CopyTo( environment, _captureCount );
+        if ( _constants.Length > 0 )
+            _constants.CopyTo( environment, _captureCount );
+
+        if ( _wrap is { } wrap )
+            return wrap( environment );
+
+        // Threads can lose a count here, or make the wrapper twice. Either is harmless.
+
+        if ( ++_count == DirectCount )
+            _wrap = ClosureWrapper.Create( _method, _delegateType );
+
         return _method.CreateDelegate( _delegateType, environment );
     }
 }
