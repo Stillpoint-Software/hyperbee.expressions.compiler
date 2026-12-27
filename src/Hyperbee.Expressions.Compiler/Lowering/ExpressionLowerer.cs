@@ -45,7 +45,10 @@ public class ExpressionLowerer
 
     private bool _hasUnusualJump;
     private LabelExpression? _blockLabel;
-    private int _visits;
+
+    // How many expressions are being lowered, each inside the one before
+
+    private int _depth;
 
     // True while the expression being lowered may have values beneath it on the evaluation
     // stack, such as the left side of an addition while the right side is lowered.
@@ -308,14 +311,20 @@ public class ExpressionLowerer
         if ( node == null )
             return;
 
-        // There is always room for a few more levels, so not each one has to check
+        // There is always room for a few more levels, so only each eighth one has to check. It has to
+        // go by the level: a count of the expressions could reach eight at the same leaf each time,
+        // and never on the way down.
 
-        if ( ( ++_visits & 7 ) == 0 && !StackGuard.HasRoom )
-        {
+        if ( ( ++_depth & 7 ) == 0 && !StackGuard.HasRoom )
             LowerOnNewStack( node );
-            return;
-        }
+        else
+            LowerHere( node );
 
+        _depth--;
+    }
+
+    private void LowerHere( Expression node )
+    {
         // An exception block has to be entered with an empty stack, and leaving one empties
         // the stack. A jump needs the same depth at both ends. So when either sits inside a
         // larger expression, whatever that expression has already pushed is moved to
@@ -382,7 +391,7 @@ public class ExpressionLowerer
 
     // Apart from LowerExpression, which would otherwise allocate for the lambda at every node
 
-    private void LowerOnNewStack( Expression node ) => StackGuard.Run( () => LowerExpression( node ) );
+    private void LowerOnNewStack( Expression node ) => StackGuard.Run( () => LowerHere( node ) );
 
     private void LowerNode( Expression node )
     {
