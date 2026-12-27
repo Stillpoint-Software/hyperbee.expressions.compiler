@@ -15,8 +15,7 @@ namespace Hyperbee.Expressions.Compiler.Benchmarks;
 /// [IterationSetup] keeps both sides cold and comparable; tree construction is setup and is
 /// not part of the measurement.
 ///
-/// FEC compiles the lambda around the block. The body of the block is compiled by the default of
-/// Hyperbee.Expressions, the System compiler, so a FEC row is a mix of the two.
+/// Each compiler compiles the body of the block as well as the lambda around it.
 /// </remarks>
 [Config( typeof( BenchmarkConfig.ColdConfig ) )]
 [MemoryDiagnoser]
@@ -152,6 +151,8 @@ public class CoroutineExecutionBenchmarks
     private Func<int, int> _nestedClosure_Fec = null!;
     private Func<int, int> _nestedClosure_Hyperbee = null!;
 
+    private Func<int, Task<int>> _suspending_System = null!;
+    private Func<int, Task<int>> _suspending_Fec = null!;
     private Func<int, Task<int>> _suspendingEmitted_Hyperbee = null!;
     private Func<int, Task<int>> _suspendingDelegate_Hyperbee = null!;
 
@@ -180,9 +181,17 @@ public class CoroutineExecutionBenchmarks
         _nestedClosure_Fec = Fec.Compile( CoroutineExpressions.NestedClosure() );
         _nestedClosure_Hyperbee = HyperbeeCompiler.Compile( CoroutineExpressions.NestedClosure() );
 
+        _suspending_System = CoroutineExpressions.AsyncSuspending().Compile();
+        _suspending_Fec = Fec.Compile( CoroutineExpressions.AsyncSuspending() );
         _suspendingEmitted_Hyperbee = Compile( CoroutineExpressions.AsyncSuspending, emittedIntoType: true );
         _suspendingDelegate_Hyperbee = Compile( CoroutineExpressions.AsyncSuspending, emittedIntoType: false );
     }
+
+    [Benchmark( Description = "AsyncSuspending x16 | System" )]
+    public int AsyncSuspending_System() => _suspending_System( 3 ).GetAwaiter().GetResult();
+
+    [Benchmark( Description = "AsyncSuspending x16 | FEC" )]
+    public int AsyncSuspending_Fec() => _suspending_Fec( 3 ).GetAwaiter().GetResult();
 
     [Benchmark( Description = "AsyncSuspending x16 | Hyperbee" )]
     public int AsyncSuspending_Hyperbee() => _suspendingEmitted_Hyperbee( 3 ).GetAwaiter().GetResult();
