@@ -36,6 +36,10 @@ internal sealed class ConstantBranchEliminator : ExpressionVisitor
     public static LambdaExpression Eliminate( LambdaExpression lambda )
         => (LambdaExpression) Instance.Visit( lambda );
 
+    // A quoted lambda is data, and a branch that never runs is part of it
+    protected override Expression VisitUnary( UnaryExpression node )
+        => node.NodeType == ExpressionType.Quote ? node : base.VisitUnary( node );
+
     protected override Expression VisitConditional( ConditionalExpression node )
     {
         var result = base.VisitConditional( node );

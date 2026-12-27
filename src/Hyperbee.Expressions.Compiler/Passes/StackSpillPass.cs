@@ -36,11 +36,18 @@ public static class StackSpillPass
 
         var output = new List<IRInstruction>( instructions.Count + 16 );
         var stack = new StackTypes( ir );
+        var reached = Reachability.Find( ir );
         var spills = new Stack<int[]>( 4 );
 
         for ( var i = 0; i < instructions.Count; i++ )
         {
             var instruction = instructions[i];
+
+            // Code that never runs, such as a switch case that an earlier one hides, leaves
+            // nothing on the stack. It has no say in what the code after it finds there.
+
+            if ( !reached[i] )
+                stack.Stop();
 
             switch ( instruction.Op )
             {
@@ -95,7 +102,9 @@ public static class StackSpillPass
                     break;
 
                 default:
-                    stack.Apply( instruction );
+                    if ( reached[i] )
+                        stack.Apply( instruction );
+
                     output.Add( instruction );
                     break;
             }

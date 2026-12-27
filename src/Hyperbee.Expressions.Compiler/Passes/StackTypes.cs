@@ -314,7 +314,8 @@ internal sealed class StackTypes( IRBuilder ir )
             ? [.. Merge( recorded, _types )]
             : [.. _types];
 
-    private void Stop()
+    /// <summary>Note that what follows can't be reached from here.</summary>
+    public void Stop()
     {
         _types.Clear();
         IsReachable = false;

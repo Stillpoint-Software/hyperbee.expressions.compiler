@@ -2999,28 +2999,6 @@ public class ExpressionLowerer
 
     // --- Coalesce (null coalescing ??) ---
 
-    // The conversion is a lambda. Invoking it in the tree lets it be inlined, so no delegate
-    // is needed.
-
-    private static Expression ExpandCoalesce( BinaryExpression node )
-    {
-        var left = Expression.Variable( node.Left.Type, "$left" );
-        var conversion = node.Conversion!;
-
-        Expression argument = conversion.Parameters[0].Type == left.Type
-            ? left
-            : Expression.Convert( left, conversion.Parameters[0].Type );
-
-        return Expression.Block(
-            [left],
-            Expression.Assign( left, node.Left ),
-            Expression.Condition(
-                Expression.NotEqual( left, Expression.Constant( null, left.Type ) ),
-                Expression.Invoke( conversion, argument ),
-                node.Right,
-                node.Type ) );
-    }
-
     private void LowerCoalesce( BinaryExpression node )
     {
         // Method-based coalescing
@@ -3032,9 +3010,9 @@ public class ExpressionLowerer
             return;
         }
 
-        if ( _nestedMethods != null && node.Conversion != null )
+        if ( node.Conversion != null )
         {
-            LowerExpression( ExpandCoalesce( node ) );
+            LowerExpression( ConversionInliner.Inline( node ) );
             return;
         }
 
@@ -3046,7 +3024,7 @@ public class ExpressionLowerer
 
         var leftUnderlying = Nullable.GetUnderlyingType( node.Left.Type );
 
-        if ( leftUnderlying != null && node.Conversion == null && node.Type != leftUnderlying )
+        if ( leftUnderlying != null && node.Type != leftUnderlying )
         {
             // The result is not the plain value on the left: int? ?? int? is an int?, and int? ?? long is a long
 
@@ -3060,13 +3038,12 @@ public class ExpressionLowerer
         }
 
         var endLabel = _ir.DefineLabel();
-        var useRightLabel = _ir.DefineLabel();
-
         var leftType = node.Left.Type;
 
         if ( leftType.IsValueType && Nullable.GetUnderlyingType( leftType ) != null )
         {
             // Nullable value type: check HasValue. Must store to a local to call address-based HasValue/Value.
+            var useRightLabel = _ir.DefineLabel();
             var resultLocal = _ir.DeclareLocal( node.Type, "$coalesce" );
             var leftLocal = _ir.DeclareLocal( leftType, "$coalesceLeft" );
 
@@ -3083,21 +3060,6 @@ public class ExpressionLowerer
             _ir.Emit( IROp.LoadAddress, leftLocal );
             var getValueGetter = leftType.GetProperty( "Value" )!.GetGetMethod()!;
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueGetter ) );
-
-            // Apply conversion if present
-            if ( node.Conversion != null )
-            {
-                var convDelegate = node.Conversion.Compile();
-                var delLocal = _ir.DeclareLocal( convDelegate.GetType(), "$coalesceDel" );
-                var valLocal = _ir.DeclareLocal( Nullable.GetUnderlyingType( leftType )!, "$coalesceVal" );
-                _ir.Emit( IROp.StoreLocal, valLocal );
-                _ir.EmitLoadConst( convDelegate );
-                _ir.Emit( IROp.StoreLocal, delLocal );
-                _ir.Emit( IROp.LoadLocal, delLocal );
-                _ir.Emit( IROp.LoadLocal, valLocal );
-                var invokeMethod = convDelegate.GetType().GetMethod( "Invoke" )!;
-                _ir.Emit( IROp.CallVirt, _ir.AddOperand( invokeMethod ) );
-            }
 
             _ir.Emit( IROp.StoreLocal, resultLocal );
             _ir.Emit( IROp.Branch, endLabel );
@@ -3116,40 +3078,11 @@ public class ExpressionLowerer
             LowerExpression( node.Left );
             _ir.Emit( IROp.Dup );                           // [left, left]
 
-            if ( node.Conversion == null )
-            {
-                // No conversion: BranchTrue leaves left on stack when non-null.
-                _ir.Emit( IROp.BranchTrue, endLabel );      // non-null → [left], jump to end
-                _ir.Emit( IROp.Pop );                       // null → discard [left_null]
-                LowerExpression( right );
-                _ir.MarkLabel( endLabel );
-            }
-            else
-            {
-                // With conversion: BranchFalse to right path; BranchFalse pops one copy,
-                // leaving the original on stack for the non-null conversion path.
-                _ir.Emit( IROp.BranchFalse, useRightLabel ); // null → [left_null] on stack, jump
-
-                // Non-null path: [left] is on the stack; apply conversion.
-                var convDelegate = node.Conversion.Compile();
-                var delLocal = _ir.DeclareLocal( convDelegate.GetType(), "$coalesceDel" );
-                var valLocal = _ir.DeclareLocal( node.Left.Type, "$coalesceVal" );
-                _ir.Emit( IROp.StoreLocal, valLocal );
-                _ir.EmitLoadConst( convDelegate );
-                _ir.Emit( IROp.StoreLocal, delLocal );
-                _ir.Emit( IROp.LoadLocal, delLocal );
-                _ir.Emit( IROp.LoadLocal, valLocal );
-                var invokeMethod = convDelegate.GetType().GetMethod( "Invoke" )!;
-                _ir.Emit( IROp.CallVirt, _ir.AddOperand( invokeMethod ) );
-                _ir.Emit( IROp.Branch, endLabel );
-
-                // Right path: pop the null left, then load right.
-                _ir.MarkLabel( useRightLabel );
-                _ir.Emit( IROp.Pop );                       // discard [left_null]
-                LowerExpression( right );
-                _ir.MarkLabel( endLabel );
-                // Result on stack from both paths.
-            }
+            // BranchTrue leaves left on the stack when it is not null.
+            _ir.Emit( IROp.BranchTrue, endLabel );      // non-null → [left], jump to end
+            _ir.Emit( IROp.Pop );                       // null → discard [left_null]
+            LowerExpression( right );
+            _ir.MarkLabel( endLabel );
         }
     }
 
@@ -3188,7 +3121,32 @@ public class ExpressionLowerer
 
         // Quote wraps an expression tree as data.
         // Store the inner expression as a non-embeddable constant.
-        _ir.EmitLoadConst( node.Operand, node.Type );
+        var captures = FindCaptures( (LambdaExpression) node.Operand );
+
+        if ( captures.Count == 0 )
+        {
+            _ir.EmitLoadConst( node.Operand, node.Type );
+            return;
+        }
+
+        // Each run has boxes of its own, so the tree gets them when it runs
+
+        _ir.EmitLoadConst( node.Operand, typeof( Expression ) );
+        _ir.EmitLoadConst( captures.ToArray(), typeof( ParameterExpression[] ) );
+
+        _ir.EmitLoadConst( captures.Count );
+        _ir.Emit( IROp.NewArray, _ir.AddOperand( typeof( IStrongBox ) ) );
+
+        for ( var i = 0; i < captures.Count; i++ )
+        {
+            _ir.Emit( IROp.Dup );
+            _ir.EmitLoadConst( i );
+            _ir.Emit( IROp.LoadLocal, _strongBoxLocalMap![captures[i]] );
+            _ir.Emit( IROp.StoreElement, _ir.AddOperand( typeof( IStrongBox ) ) );
+        }
+
+        _ir.Emit( IROp.Call, _ir.AddOperand( typeof( RuntimeVariablesHelper ).GetMethod( nameof( RuntimeVariablesHelper.ShareVariables ) )! ) );
+        _ir.Emit( IROp.CastClass, _ir.AddOperand( node.Type ) );
     }
 
     // --- Power ---
@@ -3414,6 +3372,8 @@ public class ExpressionLowerer
         _ir.Emit( IROp.NewObj, _ir.AddOperand( lambda.Type.GetConstructors()[0] ) );
     }
 
+    // The referenced set is collected in one traversal, so that adding a capture does not add a pass.
+
     private List<ParameterExpression> FindCaptures( LambdaExpression lambda )
     {
         var captures = new List<ParameterExpression>();
@@ -3425,7 +3385,9 @@ public class ExpressionLowerer
 
         foreach ( var variable in _capturedVariables )
         {
-            if ( _strongBoxLocalMap.ContainsKey( variable ) && referenced.Contains( variable ) )
+            // A parameter of the lambda hides a variable that is the same object
+
+            if ( _strongBoxLocalMap.ContainsKey( variable ) && referenced.Contains( variable ) && !lambda.Parameters.Contains( variable ) )
                 captures.Add( variable );
         }
 
@@ -3566,22 +3528,8 @@ public class ExpressionLowerer
             return existing;
         }
 
-        if ( _capturedVariables == null || _capturedVariables.Count == 0 )
-            return null;
-
-        // Find which captured variables this nested lambda references. The referenced set
-        // is collected in one traversal so that adding a capture does not add a pass.
-        var referenced = ReferencedVariables( lambda.Body );
-
-        var innerCaptures = new List<ParameterExpression>( _capturedVariables.Count );
-        foreach ( var capturedVar in _capturedVariables )
-        {
-            if ( _strongBoxLocalMap?.ContainsKey( capturedVar ) == true
-                && referenced.Contains( capturedVar ) )
-            {
-                innerCaptures.Add( capturedVar );
-            }
-        }
+        // Find which captured variables this nested lambda references.
+        var innerCaptures = FindCaptures( lambda );
 
         if ( innerCaptures.Count == 0 )
         {
@@ -3744,7 +3692,7 @@ public class ExpressionLowerer
     /// with StrongBox&lt;T&gt;.Value field accesses. A declaration of the same variable
     /// object inside the lambda hides the captured one, so its references are left alone.
     /// </summary>
-    private class CaptureRewriter : ExpressionVisitor
+    internal class CaptureRewriter : ExpressionVisitor
     {
         private readonly Dictionary<ParameterExpression, Expression> _replacements;
         private readonly List<ParameterExpression> _shadowed = [];

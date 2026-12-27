@@ -1,4 +1,6 @@
 using System.Linq.Expressions;
+using System.Reflection;
+using System.Reflection.Emit;
 using Hyperbee.Expressions.Compiler.Tests.TestSupport;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -553,5 +555,49 @@ public class ClosureTests
         var fn = lambda.Compile( compilerType );
 
         Assert.AreEqual( 2.0, fn(), 1e-9 );  // 4 × 0.5 = 2.0
+    }
+
+    // ================================================================
+    // A parameter that is the same object as a variable of the code around the lambda
+    // ================================================================
+
+    [TestMethod]
+    [DataRow( CompilerType.System )]
+    [DataRow( CompilerType.Hyperbee )]
+    public void Parameter_ShouldHideACapturedVariable( CompilerType compilerType )
+    {
+        var lambda = Expression.Lambda<Func<string>>( ParameterHidesVariable() );
+
+        Assert.AreEqual( "3,9,5", lambda.Compile( compilerType )() );
+    }
+
+    [TestMethod]
+    public void Parameter_ShouldHideACapturedVariable_InAMethod()
+    {
+        var type = AssemblyBuilder.DefineDynamicAssembly( new AssemblyName( "Closure" ), AssemblyBuilderAccess.Run )
+            .DefineDynamicModule( "m" ).DefineType( "T", TypeAttributes.Public );
+        var method = type.DefineMethod( "Run", MethodAttributes.Public | MethodAttributes.Static, typeof( string ), Type.EmptyTypes );
+
+        HyperbeeCompiler.CompileToMethod( Expression.Lambda<Func<string>>( ParameterHidesVariable() ), method );
+
+        Assert.AreEqual( "3,9,5", type.CreateType().GetMethod( "Run" )!.Invoke( null, null ) );
+    }
+
+    public static string Results( Func<int, int> hides, Func<int, int> hidesAndWrites, Func<int> reads ) =>
+        $"{hides( 3 )},{hidesAndWrites( 8 )},{reads()}";
+
+    private static Expression ParameterHidesVariable()
+    {
+        var x = Expression.Variable( typeof( int ), "x" );
+
+        // The last lambda is what makes x a captured variable
+
+        return Expression.Block(
+            [x],
+            Expression.Assign( x, Expression.Constant( 5 ) ),
+            Expression.Call( typeof( ClosureTests ), nameof( Results ), null,
+                Expression.Lambda<Func<int, int>>( x, x ),
+                Expression.Lambda<Func<int, int>>( Expression.PreIncrementAssign( x ), x ),
+                Expression.Lambda<Func<int>>( x ) ) );
     }
 }
