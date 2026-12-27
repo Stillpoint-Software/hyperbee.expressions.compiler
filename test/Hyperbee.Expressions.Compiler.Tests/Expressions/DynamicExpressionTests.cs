@@ -1,78 +1,63 @@
 using System.Linq.Expressions;
-using System.Runtime.CompilerServices;
+using System.Reflection;
+using System.Reflection.Emit;
 using Microsoft.CSharp.RuntimeBinder;
-using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Binder = Microsoft.CSharp.RuntimeBinder.Binder;
 
 namespace Hyperbee.Expressions.Compiler.Tests.Expressions;
 
+// The results of a dynamic operation are compared with the System compiler in SystemParityTests
+
 [TestClass]
 public class DynamicExpressionTests
 {
-    [TestMethod]
-    public void Dynamic_ThrowsNotSupportedException_WithClearMessage()
+    private static Expression<Func<object, object>> CreateToString()
     {
-        // Create a simple dynamic expression: ((dynamic)obj).ToString()
-        var objParam = Expression.Parameter( typeof(object), "obj" );
-        var callSiteBinder = Binder.InvokeMember(
+        // ((dynamic) value).ToString()
+
+        var binder = Binder.InvokeMember(
             CSharpBinderFlags.None,
-            "ToString",
+            nameof( ToString ),
             null,
-            typeof(DynamicExpressionTests),
-            new[] { CSharpArgumentInfo.Create( CSharpArgumentInfoFlags.None, null ) } );
+            typeof( DynamicExpressionTests ),
+            [CSharpArgumentInfo.Create( CSharpArgumentInfoFlags.None, null )] );
 
-        var dynamicExpr = Expression.Dynamic( callSiteBinder, typeof(object), objParam );
-        var lambda = Expression.Lambda<Func<object, object>>( dynamicExpr, objParam );
-
-        // Verify System compiler handles this fine
-        var systemFn = lambda.Compile();
-        Assert.IsNotNull( systemFn( "hello" ) );
-
-        // Verify Hyperbee throws NotSupportedException with a clear message
-        var ex = Assert.ThrowsExactly<NotSupportedException>(
-            () => HyperbeeCompiler.Compile( lambda ) );
-
-        Assert.IsTrue( ex.Message.Contains( "DynamicExpression" ),
-            $"Error message should mention DynamicExpression. Got: {ex.Message}" );
-        Assert.IsTrue( ex.Message.Contains( "DLR" ),
-            $"Error message should mention DLR. Got: {ex.Message}" );
+        var value = Expression.Parameter( typeof( object ), "value" );
+        return Expression.Lambda<Func<object, object>>( Expression.Dynamic( binder, typeof( object ), value ), value );
     }
 
     [TestMethod]
-    public void Dynamic_TryCompile_ReturnsNull()
+    public void Dynamic_ShouldBind_ForEachTypeOfArgument()
     {
-        var objParam = Expression.Parameter( typeof(object), "obj" );
-        var callSiteBinder = Binder.InvokeMember(
-            CSharpBinderFlags.None,
-            "ToString",
-            null,
-            typeof(DynamicExpressionTests),
-            new[] { CSharpArgumentInfo.Create( CSharpArgumentInfoFlags.None, null ) } );
+        // One call site serves every call, and learns each type
 
-        var dynamicExpr = Expression.Dynamic( callSiteBinder, typeof(object), objParam );
-        var lambda = Expression.Lambda<Func<object, object>>( dynamicExpr, objParam );
+        var compiled = HyperbeeCompiler.Compile( CreateToString() );
 
-        // TryCompile should return null gracefully
-        var result = HyperbeeCompiler.TryCompile( lambda );
-        Assert.IsNull( result );
+        for ( var i = 0; i < 3; i++ )
+        {
+            Assert.AreEqual( "hello", compiled( "hello" ) );
+            Assert.AreEqual( "5", compiled( 5 ) );
+            Assert.AreEqual( "True", compiled( true ) );
+        }
+
+        Assert.ThrowsExactly<RuntimeBinderException>( () => compiled( null! ) );
     }
 
     [TestMethod]
-    public void Dynamic_CompileWithFallback_FallsToSystemCompiler()
+    public void Dynamic_ShouldCompile_WithTryCompile()
+        => Assert.AreEqual( "hello", HyperbeeCompiler.TryCompile( CreateToString() )!( "hello" ) );
+
+    [TestMethod]
+    public void Dynamic_ShouldThrow_WhenWrittenToAMethod()
     {
-        var objParam = Expression.Parameter( typeof(object), "obj" );
-        var callSiteBinder = Binder.InvokeMember(
-            CSharpBinderFlags.None,
-            "ToString",
-            null,
-            typeof(DynamicExpressionTests),
-            new[] { CSharpArgumentInfo.Create( CSharpArgumentInfoFlags.None, null ) } );
+        // The call site is an object in memory, which a method on its own can't hold
 
-        var dynamicExpr = Expression.Dynamic( callSiteBinder, typeof(object), objParam );
-        var lambda = Expression.Lambda<Func<object, object>>( dynamicExpr, objParam );
+        var type = AssemblyBuilder.DefineDynamicAssembly( new AssemblyName( "Dynamic" ), AssemblyBuilderAccess.Run )
+            .DefineDynamicModule( "Dynamic" ).DefineType( "Program", TypeAttributes.Public );
 
-        // CompileWithFallback should work via System compiler
-        var fn = HyperbeeCompiler.CompileWithFallback( lambda );
-        Assert.AreEqual( "hello", fn( "hello" ) );
+        var method = type.DefineMethod( "Run", MethodAttributes.Public | MethodAttributes.Static, typeof( object ), [typeof( object )] );
+
+        var ex = Assert.ThrowsExactly<NotSupportedException>( () => HyperbeeCompiler.CompileToMethod( CreateToString(), method ) );
+        Assert.Contains( "dynamic expression", ex.Message );
     }
 }

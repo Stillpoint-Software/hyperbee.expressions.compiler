@@ -451,7 +451,7 @@ public static class HyperbeeCompiler
 
         if ( node is ConstantExpression constant && constant.Value != null )
         {
-            if ( !IsEmbeddable( constant.Value ) )
+            if ( !IsEmbeddable( constant.Value, constant.Type ) )
                 return true;
         }
 
@@ -624,8 +624,8 @@ public static class HyperbeeCompiler
             default:
                 // Extension nodes (e.g. AsyncBlockExpression) reduce to code that may
                 // contain non-embeddable constants (e.g. MoveNextDelegate closures).
-                // Conservatively assume they do.
-                return node.NodeType == ExpressionType.Extension;
+                // Conservatively assume they do. A dynamic operation reduces to one: its call site.
+                return node.NodeType is ExpressionType.Extension or ExpressionType.Dynamic;
         }
     }
 
@@ -659,10 +659,14 @@ public static class HyperbeeCompiler
     }
 
     /// <summary>
-    /// Returns true if the constant value can be embedded directly in IL.
+    /// Returns true if the constant value can be embedded directly in IL. A value that is declared
+    /// as an object can't: it can be compared by reference, so it has to stay the same object.
     /// </summary>
-    private static bool IsEmbeddable( object value )
+    private static bool IsEmbeddable( object value, Type? declaredType )
     {
+        if ( declaredType is { IsValueType: false } && declaredType != typeof( string ) )
+            return false;
+
         return value is int or long or float or double or string or bool
             or byte or sbyte or short or ushort or char or uint or ulong;
     }
@@ -699,7 +703,7 @@ public static class HyperbeeCompiler
 
         for ( var i = 0; i < ir.Operands.Count; i++ )
         {
-            if ( loadConstOperands.Contains( i ) && !IsEmbeddable( ir.Operands[i] ) )
+            if ( loadConstOperands.Contains( i ) && !IsEmbeddable( ir.Operands[i], ir.GetOperandType( i ) ) )
             {
                 constantIndices[i] = constants.Count;
                 constants.Add( ir.Operands[i] );

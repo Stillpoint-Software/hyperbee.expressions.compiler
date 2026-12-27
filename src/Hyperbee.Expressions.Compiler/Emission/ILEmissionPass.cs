@@ -606,6 +606,12 @@ public static class ILEmissionPass
         Type? declaredType,
         int constantsLocalIndex )
     {
+        if ( hasConstantsArray && constantIndices != null && constantIndices.ContainsKey( operandIndex ) )
+        {
+            EmitLoadFromConstantsArray( ilg, operandIndex, declaredType ?? value.GetType(), constantIndices, constantsField, constantsLocalIndex );
+            return;
+        }
+
         switch ( value )
         {
             case int i:
