@@ -3737,8 +3737,8 @@ public class ExpressionLowerer
         var originalParams = new ParameterExpression[nestedLambda.Parameters.Count];
         for ( var i = 0; i < nestedLambda.Parameters.Count; i++ )
         {
-            originalParams[i] = Expression.Parameter(
-                nestedLambda.Parameters[i].Type, nestedLambda.Parameters[i].Name );
+            var parameter = nestedLambda.Parameters[i];
+            originalParams[i] = Expression.Parameter( ParameterType( parameter ), parameter.Name );
         }
 
         // Build the inner call: closureInfo.CompiledDelegate(originalParams..., boxParams...)
@@ -3766,7 +3766,7 @@ public class ExpressionLowerer
             binderParamTypes[i] = boxParams[i].Type;
         binderParamTypes[^1] = nestedLambda.Type; // return type = original delegate type
 
-        var binderDelegateType = Expression.GetFuncType( binderParamTypes );
+        var binderDelegateType = Expression.GetDelegateType( binderParamTypes );
         var binderLambda = Expression.Lambda( binderDelegateType, innerWrapper, boxParams );
 
         // Compile the binder using System compiler (one-time cost at lowering time)
@@ -3900,22 +3900,15 @@ public class ExpressionLowerer
 
         // Build the correct delegate type that matches the original return type
         // but includes the extra StrongBox parameters.
-        var allParamTypes = new Type[allParams.Count];
+        //
+        // Func and Action have room for 16 parameters, and none of them by reference. For any other
+        // signature this makes a delegate type.
+        var signature = new Type[allParams.Count + 1];
         for ( var i = 0; i < allParams.Count; i++ )
-            allParamTypes[i] = allParams[i].Type;
-        Type delegateType;
+            signature[i] = ParameterType( allParams[i] );
+        signature[^1] = originalReturnType;
 
-        if ( originalReturnType == typeof( void ) )
-        {
-            delegateType = Expression.GetActionType( allParamTypes );
-        }
-        else
-        {
-            var funcTypes = new Type[allParamTypes.Length + 1];
-            Array.Copy( allParamTypes, funcTypes, allParamTypes.Length );
-            funcTypes[^1] = originalReturnType;
-            delegateType = Expression.GetFuncType( funcTypes );
-        }
+        var delegateType = Expression.GetDelegateType( signature );
 
         // Create and compile the rewritten lambda with explicit delegate type
         var rewrittenLambda = Expression.Lambda( delegateType, rewrittenBody, allParams );
@@ -3927,9 +3920,9 @@ public class ExpressionLowerer
         return closureInfo;
     }
 
-    /// <summary>
-    /// Check if an expression tree references a specific parameter variable.
-    /// </summary>
+    private static Type ParameterType( ParameterExpression parameter ) =>
+        parameter.IsByRef ? parameter.Type.MakeByRefType() : parameter.Type;
+
     /// <summary>
     /// Collect every <see cref="ParameterExpression"/> referenced anywhere in an
     /// expression. Visitor-based so that no node type is silently skipped: a walk that
