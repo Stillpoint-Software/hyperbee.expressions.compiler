@@ -14,51 +14,67 @@ namespace Hyperbee.Expressions.Compiler.Benchmarks;
 /// captured coroutine bodies and hands its own pass a fresh tree. Rebuilding in
 /// [IterationSetup] keeps both sides cold and comparable; tree construction is setup and is
 /// not part of the measurement.
+///
+/// FEC compiles the lambda around the block. The body of the block is compiled by the default of
+/// Hyperbee.Expressions, the System compiler, so a FEC row is a mix of the two.
 /// </remarks>
 [Config( typeof( BenchmarkConfig.ColdConfig ) )]
 [MemoryDiagnoser]
 public class CoroutineCompilationBenchmarks
 {
     private Expression<Func<int, Task<int>>> _asyncNoCapture_System = null!;
+    private Expression<Func<int, Task<int>>> _asyncNoCapture_Fec = null!;
     private Expression<Func<int, Task<int>>> _asyncNoCapture_Hyperbee = null!;
     private Expression<Func<int, Task<int>>> _asyncNoCaptureDelegate_Hyperbee = null!;
 
     private Expression<Func<int, Task<int>>> _asyncCapture_System = null!;
+    private Expression<Func<int, Task<int>>> _asyncCapture_Fec = null!;
     private Expression<Func<int, Task<int>>> _asyncCapture_Hyperbee = null!;
 
     private Expression<Func<int, IEnumerable<int>>> _enumerableNoCapture_System = null!;
+    private Expression<Func<int, IEnumerable<int>>> _enumerableNoCapture_Fec = null!;
     private Expression<Func<int, IEnumerable<int>>> _enumerableNoCapture_Hyperbee = null!;
     private Expression<Func<int, IEnumerable<int>>> _enumerableNoCaptureDelegate_Hyperbee = null!;
 
     private Expression<Func<int, IEnumerable<int>>> _enumerableCapture_System = null!;
+    private Expression<Func<int, IEnumerable<int>>> _enumerableCapture_Fec = null!;
     private Expression<Func<int, IEnumerable<int>>> _enumerableCapture_Hyperbee = null!;
 
     private Expression<Func<int, int>> _nestedClosure_System = null!;
+    private Expression<Func<int, int>> _nestedClosure_Fec = null!;
     private Expression<Func<int, int>> _nestedClosure_Hyperbee = null!;
 
     [IterationSetup]
     public void IterationSetup()
     {
         _asyncNoCapture_System = CoroutineExpressions.AsyncNoCapture();
+        _asyncNoCapture_Fec = CoroutineExpressions.AsyncNoCapture();
         _asyncNoCapture_Hyperbee = CoroutineExpressions.AsyncNoCapture();
         _asyncNoCaptureDelegate_Hyperbee = CoroutineExpressions.AsyncNoCapture( CoroutineExpressions.DelegateMoveNext() );
 
         _asyncCapture_System = CoroutineExpressions.AsyncCapture();
+        _asyncCapture_Fec = CoroutineExpressions.AsyncCapture();
         _asyncCapture_Hyperbee = CoroutineExpressions.AsyncCapture();
 
         _enumerableNoCapture_System = CoroutineExpressions.EnumerableNoCapture();
+        _enumerableNoCapture_Fec = CoroutineExpressions.EnumerableNoCapture();
         _enumerableNoCapture_Hyperbee = CoroutineExpressions.EnumerableNoCapture();
         _enumerableNoCaptureDelegate_Hyperbee = CoroutineExpressions.EnumerableNoCapture( CoroutineExpressions.DelegateMoveNext() );
 
         _enumerableCapture_System = CoroutineExpressions.EnumerableCapture();
+        _enumerableCapture_Fec = CoroutineExpressions.EnumerableCapture();
         _enumerableCapture_Hyperbee = CoroutineExpressions.EnumerableCapture();
 
         _nestedClosure_System = CoroutineExpressions.NestedClosure();
+        _nestedClosure_Fec = CoroutineExpressions.NestedClosure();
         _nestedClosure_Hyperbee = CoroutineExpressions.NestedClosure();
     }
 
     [Benchmark( Description = "AsyncNoCapture | System" )]
     public Delegate AsyncNoCapture_System() => _asyncNoCapture_System.Compile();
+
+    [Benchmark( Description = "AsyncNoCapture | FEC" )]
+    public Delegate AsyncNoCapture_Fec() => Fec.Compile( _asyncNoCapture_Fec );
 
     [Benchmark( Description = "AsyncNoCapture | Hyperbee" )]
     public Delegate AsyncNoCapture_Hyperbee() => HyperbeeCompiler.Compile( _asyncNoCapture_Hyperbee );
@@ -69,11 +85,17 @@ public class CoroutineCompilationBenchmarks
     [Benchmark( Description = "AsyncCapture | System" )]
     public Delegate AsyncCapture_System() => _asyncCapture_System.Compile();
 
+    [Benchmark( Description = "AsyncCapture | FEC" )]
+    public Delegate AsyncCapture_Fec() => Fec.Compile( _asyncCapture_Fec );
+
     [Benchmark( Description = "AsyncCapture | Hyperbee" )]
     public Delegate AsyncCapture_Hyperbee() => HyperbeeCompiler.Compile( _asyncCapture_Hyperbee );
 
     [Benchmark( Description = "EnumerableNoCapture | System" )]
     public Delegate EnumerableNoCapture_System() => _enumerableNoCapture_System.Compile();
+
+    [Benchmark( Description = "EnumerableNoCapture | FEC" )]
+    public Delegate EnumerableNoCapture_Fec() => Fec.Compile( _enumerableNoCapture_Fec );
 
     [Benchmark( Description = "EnumerableNoCapture | Hyperbee" )]
     public Delegate EnumerableNoCapture_Hyperbee() => HyperbeeCompiler.Compile( _enumerableNoCapture_Hyperbee );
@@ -84,11 +106,17 @@ public class CoroutineCompilationBenchmarks
     [Benchmark( Description = "EnumerableCapture | System" )]
     public Delegate EnumerableCapture_System() => _enumerableCapture_System.Compile();
 
+    [Benchmark( Description = "EnumerableCapture | FEC" )]
+    public Delegate EnumerableCapture_Fec() => Fec.Compile( _enumerableCapture_Fec );
+
     [Benchmark( Description = "EnumerableCapture | Hyperbee" )]
     public Delegate EnumerableCapture_Hyperbee() => HyperbeeCompiler.Compile( _enumerableCapture_Hyperbee );
 
     [Benchmark( Description = "NestedClosure | System" )]
     public Delegate NestedClosure_System() => _nestedClosure_System.Compile();
+
+    [Benchmark( Description = "NestedClosure | FEC" )]
+    public Delegate NestedClosure_Fec() => Fec.Compile( _nestedClosure_Fec );
 
     [Benchmark( Description = "NestedClosure | Hyperbee" )]
     public Delegate NestedClosure_Hyperbee() => HyperbeeCompiler.Compile( _nestedClosure_Hyperbee );
@@ -103,20 +131,25 @@ public class CoroutineCompilationBenchmarks
 public class CoroutineExecutionBenchmarks
 {
     private Func<int, Task<int>> _asyncNoCapture_System = null!;
+    private Func<int, Task<int>> _asyncNoCapture_Fec = null!;
     private Func<int, Task<int>> _asyncNoCapture_Hyperbee = null!;
     private Func<int, Task<int>> _asyncNoCaptureDelegate_Hyperbee = null!;
 
     private Func<int, Task<int>> _asyncCapture_System = null!;
+    private Func<int, Task<int>> _asyncCapture_Fec = null!;
     private Func<int, Task<int>> _asyncCapture_Hyperbee = null!;
 
     private Func<int, IEnumerable<int>> _enumerableNoCapture_System = null!;
+    private Func<int, IEnumerable<int>> _enumerableNoCapture_Fec = null!;
     private Func<int, IEnumerable<int>> _enumerableNoCapture_Hyperbee = null!;
     private Func<int, IEnumerable<int>> _enumerableNoCaptureDelegate_Hyperbee = null!;
 
     private Func<int, IEnumerable<int>> _enumerableCapture_System = null!;
+    private Func<int, IEnumerable<int>> _enumerableCapture_Fec = null!;
     private Func<int, IEnumerable<int>> _enumerableCapture_Hyperbee = null!;
 
     private Func<int, int> _nestedClosure_System = null!;
+    private Func<int, int> _nestedClosure_Fec = null!;
     private Func<int, int> _nestedClosure_Hyperbee = null!;
 
     private Func<int, Task<int>> _suspendingEmitted_Hyperbee = null!;
@@ -126,20 +159,25 @@ public class CoroutineExecutionBenchmarks
     public void Setup()
     {
         _asyncNoCapture_System = CoroutineExpressions.AsyncNoCapture().Compile();
+        _asyncNoCapture_Fec = Fec.Compile( CoroutineExpressions.AsyncNoCapture() );
         _asyncNoCapture_Hyperbee = Compile( CoroutineExpressions.AsyncNoCapture, emittedIntoType: true );
         _asyncNoCaptureDelegate_Hyperbee = Compile( CoroutineExpressions.AsyncNoCapture, emittedIntoType: false );
 
         _asyncCapture_System = CoroutineExpressions.AsyncCapture().Compile();
+        _asyncCapture_Fec = Fec.Compile( CoroutineExpressions.AsyncCapture() );
         _asyncCapture_Hyperbee = HyperbeeCompiler.Compile( CoroutineExpressions.AsyncCapture() );
 
         _enumerableNoCapture_System = CoroutineExpressions.EnumerableNoCapture().Compile();
+        _enumerableNoCapture_Fec = Fec.Compile( CoroutineExpressions.EnumerableNoCapture() );
         _enumerableNoCapture_Hyperbee = CompileEnumerable( CoroutineExpressions.EnumerableNoCapture, emittedIntoType: true );
         _enumerableNoCaptureDelegate_Hyperbee = CompileEnumerable( CoroutineExpressions.EnumerableNoCapture, emittedIntoType: false );
 
         _enumerableCapture_System = CoroutineExpressions.EnumerableCapture().Compile();
+        _enumerableCapture_Fec = Fec.Compile( CoroutineExpressions.EnumerableCapture() );
         _enumerableCapture_Hyperbee = HyperbeeCompiler.Compile( CoroutineExpressions.EnumerableCapture() );
 
         _nestedClosure_System = CoroutineExpressions.NestedClosure().Compile();
+        _nestedClosure_Fec = Fec.Compile( CoroutineExpressions.NestedClosure() );
         _nestedClosure_Hyperbee = HyperbeeCompiler.Compile( CoroutineExpressions.NestedClosure() );
 
         _suspendingEmitted_Hyperbee = Compile( CoroutineExpressions.AsyncSuspending, emittedIntoType: true );
@@ -155,6 +193,9 @@ public class CoroutineExecutionBenchmarks
     [Benchmark( Description = "AsyncNoCapture | System" )]
     public int AsyncNoCapture_System() => _asyncNoCapture_System( 3 ).GetAwaiter().GetResult();
 
+    [Benchmark( Description = "AsyncNoCapture | FEC" )]
+    public int AsyncNoCapture_Fec() => _asyncNoCapture_Fec( 3 ).GetAwaiter().GetResult();
+
     [Benchmark( Description = "AsyncNoCapture | Hyperbee" )]
     public int AsyncNoCapture_Hyperbee() => _asyncNoCapture_Hyperbee( 3 ).GetAwaiter().GetResult();
 
@@ -164,11 +205,17 @@ public class CoroutineExecutionBenchmarks
     [Benchmark( Description = "AsyncCapture | System" )]
     public int AsyncCapture_System() => _asyncCapture_System( 3 ).GetAwaiter().GetResult();
 
+    [Benchmark( Description = "AsyncCapture | FEC" )]
+    public int AsyncCapture_Fec() => _asyncCapture_Fec( 3 ).GetAwaiter().GetResult();
+
     [Benchmark( Description = "AsyncCapture | Hyperbee" )]
     public int AsyncCapture_Hyperbee() => _asyncCapture_Hyperbee( 3 ).GetAwaiter().GetResult();
 
     [Benchmark( Description = "EnumerableNoCapture | System" )]
     public int EnumerableNoCapture_System() => Sum( _enumerableNoCapture_System( 3 ) );
+
+    [Benchmark( Description = "EnumerableNoCapture | FEC" )]
+    public int EnumerableNoCapture_Fec() => Sum( _enumerableNoCapture_Fec( 3 ) );
 
     [Benchmark( Description = "EnumerableNoCapture | Hyperbee" )]
     public int EnumerableNoCapture_Hyperbee() => Sum( _enumerableNoCapture_Hyperbee( 3 ) );
@@ -179,11 +226,17 @@ public class CoroutineExecutionBenchmarks
     [Benchmark( Description = "EnumerableCapture | System" )]
     public int EnumerableCapture_System() => Sum( _enumerableCapture_System( 3 ) );
 
+    [Benchmark( Description = "EnumerableCapture | FEC" )]
+    public int EnumerableCapture_Fec() => Sum( _enumerableCapture_Fec( 3 ) );
+
     [Benchmark( Description = "EnumerableCapture | Hyperbee" )]
     public int EnumerableCapture_Hyperbee() => Sum( _enumerableCapture_Hyperbee( 3 ) );
 
     [Benchmark( Description = "NestedClosure | System" )]
     public int NestedClosure_System() => _nestedClosure_System( 3 );
+
+    [Benchmark( Description = "NestedClosure | FEC" )]
+    public int NestedClosure_Fec() => _nestedClosure_Fec( 3 );
 
     [Benchmark( Description = "NestedClosure | Hyperbee" )]
     public int NestedClosure_Hyperbee() => _nestedClosure_Hyperbee( 3 );

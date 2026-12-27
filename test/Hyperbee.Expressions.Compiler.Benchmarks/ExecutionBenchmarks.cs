@@ -17,10 +17,10 @@ public class ExecutionBenchmarks
     private Func<int, int, int> _simple_Fec = null!;
     private Func<int, int, int> _simple_Hyperbee = null!;
 
-    // --- Tier 2: Closure ---
-    private Func<int, int> _closure_System = null!;
-    private Func<int, int> _closure_Fec = null!;
-    private Func<int, int> _closure_Hyperbee = null!;
+    // --- Tier 2: Invoked ---
+    private Func<int, int> _invoked_System = null!;
+    private Func<int, int> _invoked_Fec = null!;
+    private Func<int, int> _invoked_Hyperbee = null!;
 
     // --- Tier 3: TryCatch ---
     private Func<int> _tryCatch_System = null!;
@@ -49,9 +49,9 @@ public class ExecutionBenchmarks
         _simple_Fec      = Fec.Compile( BenchmarkExpressions.Simple );
         _simple_Hyperbee = HyperbeeCompiler.Compile( BenchmarkExpressions.Simple );
 
-        _closure_System   = BenchmarkExpressions.Closure.Compile();
-        _closure_Fec      = Fec.Compile( BenchmarkExpressions.Closure );
-        _closure_Hyperbee = HyperbeeCompiler.Compile( BenchmarkExpressions.Closure );
+        _invoked_System   = BenchmarkExpressions.Invoked.Compile();
+        _invoked_Fec      = Fec.Compile( BenchmarkExpressions.Invoked );
+        _invoked_Hyperbee = HyperbeeCompiler.Compile( BenchmarkExpressions.Invoked );
 
         _tryCatch_System   = BenchmarkExpressions.TryCatch.Compile();
         _tryCatch_Fec      = Fec.Compile( BenchmarkExpressions.TryCatch );
@@ -81,16 +81,16 @@ public class ExecutionBenchmarks
     [Benchmark( Description = "Simple | Hyperbee" )]
     public int Simple_Hyperbee() => _simple_Hyperbee( 3, 4 );
 
-    // --- Tier 2: Closure ---
+    // --- Tier 2: Invoked ---
 
-    [Benchmark( Description = "Closure | System" )]
-    public int Closure_System() => _closure_System( 5 );
+    [Benchmark( Description = "Invoked | System" )]
+    public int Invoked_System() => _invoked_System( 5 );
 
-    [Benchmark( Description = "Closure | FEC" )]
-    public int Closure_Fec() => _closure_Fec( 5 );
+    [Benchmark( Description = "Invoked | FEC" )]
+    public int Invoked_Fec() => _invoked_Fec( 5 );
 
-    [Benchmark( Description = "Closure | Hyperbee" )]
-    public int Closure_Hyperbee() => _closure_Hyperbee( 5 );
+    [Benchmark( Description = "Invoked | Hyperbee" )]
+    public int Invoked_Hyperbee() => _invoked_Hyperbee( 5 );
 
     // --- Tier 3: TryCatch ---
 
