@@ -2226,7 +2226,10 @@ public class ExpressionLowerer
             {
                 _ir.Emit( IROp.LoadArg, pointer );
                 LowerExpression( node.Right );
-                EmitStore( needsResult, node.Right.Type, () => _ir.Emit( IROp.StoreObject, _ir.AddOperand( variable.Type ) ) );
+
+                var kept = KeepValue( needsResult, node.Right.Type );
+                _ir.Emit( IROp.StoreObject, _ir.AddOperand( variable.Type ) );
+                LoadKept( kept );
                 return;
             }
 
@@ -2263,7 +2266,10 @@ public class ExpressionLowerer
                 {
                     LowerInstance( member.Expression! );
                     LowerExpression( node.Right );
-                    EmitStore( needsResult, node.Right.Type, () => _ir.Emit( IROp.StoreField, _ir.AddOperand( field ) ) );
+
+                    var kept = KeepValue( needsResult, node.Right.Type );
+                    _ir.Emit( IROp.StoreField, _ir.AddOperand( field ) );
+                    LoadKept( kept );
                 }
             }
             else if ( member.Member is PropertyInfo property )
@@ -2275,7 +2281,10 @@ public class ExpressionLowerer
                     LowerInstance( member.Expression! );
 
                 LowerExpression( node.Right );
-                EmitStore( needsResult, node.Right.Type, () => EmitCall( member.Expression?.Type, setter ) );
+
+                var kept = KeepValue( needsResult, node.Right.Type );
+                EmitCall( member.Expression?.Type, setter );
+                LoadKept( kept );
             }
             else
             {
@@ -2294,25 +2303,26 @@ public class ExpressionLowerer
 
             LowerExpression( node.Right );
 
-            EmitStore( needsResult, node.Right.Type, () =>
-            {
-                if ( indexExpr.Indexer != null )
-                {
-                    var setter = indexExpr.Indexer.GetSetMethod( true )
-                        ?? throw new InvalidOperationException( $"Indexer '{indexExpr.Indexer.Name}' has no setter." );
+            var kept = KeepValue( needsResult, node.Right.Type );
 
-                    EmitCall( instance?.Type, setter );
-                }
-                else if ( !instance!.Type.IsSZArray )
-                {
-                    // More than one dimension, or one that doesn't start at 0: call the runtime-generated Set(i1, i2, ..., value) method.
-                    _ir.Emit( IROp.Call, _ir.AddOperand( instance.Type.GetMethod( "Set" )! ) );
-                }
-                else
-                {
-                    _ir.Emit( IROp.StoreElement, _ir.AddOperand( indexExpr.Type ) );
-                }
-            } );
+            if ( indexExpr.Indexer != null )
+            {
+                var setter = indexExpr.Indexer.GetSetMethod( true )
+                    ?? throw new InvalidOperationException( $"Indexer '{indexExpr.Indexer.Name}' has no setter." );
+
+                EmitCall( instance?.Type, setter );
+            }
+            else if ( !instance!.Type.IsSZArray )
+            {
+                // More than one dimension, or one that doesn't start at 0: call the runtime-generated Set(i1, i2, ..., value) method.
+                _ir.Emit( IROp.Call, _ir.AddOperand( instance.Type.GetMethod( "Set" )! ) );
+            }
+            else
+            {
+                _ir.Emit( IROp.StoreElement, _ir.AddOperand( indexExpr.Type ) );
+            }
+
+            LoadKept( kept );
         }
         else
         {
@@ -2320,24 +2330,27 @@ public class ExpressionLowerer
         }
     }
 
-    /// <summary>
-    /// Stores the value on top of the stack, and leaves a copy of it there when the assignment
-    /// is used as a value.
-    /// </summary>
-    private void EmitStore( bool needsResult, Type type, Action store )
+    // Around a store. When the assignment is used as a value, the first keeps a copy of what is on top
+    // of the stack, and the second loads it. Not a method that takes the store as a lambda, which would
+    // allocate for every assignment, even one to a local.
+
+    private int KeepValue( bool needsResult, Type type )
     {
         if ( !needsResult )
-        {
-            store();
-            return;
-        }
+            return -1;
 
         var temp = _ir.DeclareLocal( type, "$assigned" );
 
         _ir.Emit( IROp.Dup );
         _ir.Emit( IROp.StoreLocal, temp );
-        store();
-        _ir.Emit( IROp.LoadLocal, temp );
+
+        return temp;
+    }
+
+    private void LoadKept( int temp )
+    {
+        if ( temp >= 0 )
+            _ir.Emit( IROp.LoadLocal, temp );
     }
 
     private void LowerDefault( DefaultExpression node )
