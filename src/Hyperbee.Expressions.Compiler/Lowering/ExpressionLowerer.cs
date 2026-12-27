@@ -552,17 +552,6 @@ public class ExpressionLowerer
                 LowerRuntimeVariables( (RuntimeVariablesExpression) node );
                 break;
 
-            // Dynamic expressions (DLR) are not supported.
-            // This is a deliberate design choice: DynamicExpression requires the
-            // Dynamic Language Runtime (DLR) infrastructure, which adds significant
-            // overhead for a feature rarely used with compiled expression trees.
-            case ExpressionType.Dynamic:
-                throw new NotSupportedException(
-                    "DynamicExpression is not supported by HyperbeeCompiler. " +
-                    "Dynamic expressions require the DLR (Dynamic Language Runtime) " +
-                    "infrastructure. Use Expression.Call() with explicit method " +
-                    "bindings instead, or use the System compiler." );
-
             default:
                 if ( node.CanReduce )
                 {
@@ -606,10 +595,10 @@ public class ExpressionLowerer
             return;
         }
 
-        // Expression.Constant(42, typeof(object)) has to leave a reference. A primitive is
-        // embedded as its bare value, so it is boxed here. Any other value comes from the
-        // constants array, which holds it boxed already.
-        if ( !node.Type.IsValueType && node.Value.GetType().IsPrimitive )
+        // Expression.Constant(42, typeof(object)) has to leave a reference, and the same one each
+        // time, so the constants array holds it. A method on its own has no such array, so there
+        // a primitive is embedded as its bare value and boxed.
+        if ( _nestedMethods != null && !node.Type.IsValueType && node.Value.GetType().IsPrimitive )
         {
             var valueType = node.Value.GetType();
             _ir.EmitLoadConst( node.Value, valueType );
@@ -683,6 +672,9 @@ public class ExpressionLowerer
             case IRecreatableConstant recreatable:
                 value = recreatable.ToExpression();
                 break;
+
+            case CallSite:
+                throw new NotSupportedException( "A dynamic expression can't be written to a method. Use Compile() for in-memory compilation." );
 
             default:
                 throw new NotSupportedException(
@@ -1416,10 +1408,10 @@ public class ExpressionLowerer
         var getValueOrDefault = nullableType.GetMethod( "GetValueOrDefault", Type.EmptyTypes )!;
 
         var endLabel = _ir.DefineLabel();
-        var resultLocal = _ir.DeclareLocal( nullableType, "$liftResult" );
+        var resultLocal = _ir.DeclareLocal( node.Type, "$liftResult" ); // an operator can give another type
         var tempOperand = _ir.DeclareLocal( nullableType, "$liftOp" );
 
-        ClearLocal( resultLocal, nullableType );
+        ClearLocal( resultLocal, node.Type );
 
         // Store operand
         LowerExpression( node.Operand );
@@ -1446,7 +1438,7 @@ public class ExpressionLowerer
         }
 
         // Wrap result: new Nullable<T>(result)
-        var ctor = nullableType.GetConstructor( [underlyingType] )!;
+        var ctor = node.Type.GetConstructor( [Nullable.GetUnderlyingType( node.Type )!] )!;
         _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
         _ir.Emit( IROp.StoreLocal, resultLocal );
 
@@ -1467,7 +1459,7 @@ public class ExpressionLowerer
         var takesNullable = node.Method != null && node.Method.GetParameters()[0].ParameterType == sourceType;
 
         // Nullable<S> -> Nullable<T>: null-propagating conversion
-        if ( sourceUnderlying != null && targetUnderlying != null && !takesNullable && sourceType != targetType )
+        if ( sourceUnderlying != null && targetUnderlying != null && !takesNullable && ( sourceType != targetType || node.Method != null ) )
         {
             LowerNullableToNullableConvert( node, sourceType, targetType, sourceUnderlying, targetUnderlying );
             return;
@@ -1522,6 +1514,11 @@ public class ExpressionLowerer
         if ( sourceType.IsValueType && !targetType.IsValueType )
         {
             _ir.Emit( IROp.Box, _ir.AddOperand( sourceType ) );
+
+            // Any struct converts to any interface, and the box may not have it
+            if ( !targetType.IsAssignableFrom( sourceUnderlying ?? sourceType ) )
+                _ir.Emit( IROp.CastClass, _ir.AddOperand( targetType ) );
+
             return;
         }
     }
@@ -1590,9 +1587,13 @@ public class ExpressionLowerer
 
         EmitValueConvert( node, sourceUnderlying, targetUnderlying );
 
-        // Wrap in Nullable<T>
-        var ctor = targetNullable.GetConstructor( [targetUnderlying] )!;
-        _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
+        // Wrap in Nullable<T>, unless the method gives one, which can be null
+        if ( node.Method?.ReturnType != targetNullable )
+        {
+            var ctor = targetNullable.GetConstructor( [targetUnderlying] )!;
+            _ir.Emit( IROp.NewObj, _ir.AddOperand( ctor ) );
+        }
+
         _ir.Emit( IROp.StoreLocal, resultLocal );
 
         _ir.MarkLabel( endLabel );
@@ -1615,6 +1616,13 @@ public class ExpressionLowerer
 
     private void LowerTypeIs( TypeBinaryExpression node )
     {
+        // Nothing is only void, and only nothing is
+        if ( node.Expression.Type == typeof( void ) || node.TypeOperand == typeof( void ) )
+        {
+            LowerKnown( node.Expression, node.Expression.Type == node.TypeOperand );
+            return;
+        }
+
         // Push instance, isinst, ldnull, cgt.un (produces bool)
         LowerExpression( node.Expression );
 
@@ -3019,7 +3027,7 @@ public class ExpressionLowerer
         // The right side can be converted too: int? ?? short is an int
 
         var right = node.Right.Type.IsValueType && node.Right.Type != node.Type
-            ? Expression.Convert( node.Right, node.Type )
+            ? Widen( node.Right, node.Type )
             : node.Right;
 
         var leftUnderlying = Nullable.GetUnderlyingType( node.Left.Type );
@@ -3033,7 +3041,7 @@ public class ExpressionLowerer
             LowerExpression( Expression.Block(
                 [left],
                 Expression.Assign( left, node.Left ),
-                Expression.Condition( Expression.Property( left, "HasValue" ), left.Type == node.Type ? left : Expression.Convert( left, node.Type ), right, node.Type ) ) );
+                Expression.Condition( Expression.Property( left, "HasValue" ), left.Type == node.Type ? left : Widen( left, node.Type ), right, node.Type ) ) );
             return;
         }
 
@@ -3086,31 +3094,81 @@ public class ExpressionLowerer
         }
     }
 
+    // One side of a ?? as the type of the result. An enum goes to a decimal as the number it holds,
+    // because Expression.Convert has no conversion between the two.
+
+    private static Expression Widen( Expression value, Type type )
+    {
+        var underlying = Nullable.GetUnderlyingType( value.Type );
+        var enumType = underlying ?? value.Type;
+
+        if ( enumType.IsEnum && ( Nullable.GetUnderlyingType( type ) ?? type ) == typeof( decimal ) )
+        {
+            var number = Enum.GetUnderlyingType( enumType );
+            value = Expression.Convert( value, underlying == null ? number : typeof( Nullable<> ).MakeGenericType( number ) );
+        }
+
+        return Expression.Convert( value, type );
+    }
+
     // --- TypeEqual (exact type match) ---
 
     private void LowerTypeEqual( TypeBinaryExpression node )
     {
-        // expr.GetType() == typeof(T)
-        LowerExpression( node.Expression );
+        // A nullable is the type that it holds, on both sides, because that is what its box is
 
-        // If value type, box it first
-        if ( node.Expression.Type.IsValueType )
+        var type = node.Expression.Type;
+        var typeOperand = Nullable.GetUnderlyingType( node.TypeOperand ) ?? node.TypeOperand;
+        var underlying = Nullable.GetUnderlyingType( type );
+
+        if ( underlying != null && underlying == typeOperand )
         {
-            _ir.Emit( IROp.Box, _ir.AddOperand( node.Expression.Type ) );
+            LowerExpression( Expression.Property( node.Expression, "HasValue" ) );
+            return;
         }
+
+        // The type of a value, or of nothing, is known here
+
+        if ( type.IsValueType )
+        {
+            LowerKnown( node.Expression, type == typeOperand );
+            return;
+        }
+
+        // value != null && value.GetType() == typeof(T)
+
+        var value = _ir.DeclareLocal( type, "$typed" );
+        var isNull = _ir.DefineLabel();
+        var end = _ir.DefineLabel();
+
+        LowerExpression( node.Expression );
+        _ir.Emit( IROp.StoreLocal, value );
+        _ir.Emit( IROp.LoadLocal, value );
+        _ir.Emit( IROp.BranchFalse, isNull );
+        _ir.Emit( IROp.LoadLocal, value );
 
         // Call object.GetType()
         var getTypeMethod = typeof( object ).GetMethod( nameof( object.GetType ) )!;
         _ir.Emit( IROp.CallVirt, _ir.AddOperand( getTypeMethod ) );
 
         // Load the Type via ldtoken + Type.GetTypeFromHandle (embeddable in IL)
-        _ir.Emit( IROp.LoadToken, _ir.AddOperand( node.TypeOperand ) );
+        _ir.Emit( IROp.LoadToken, _ir.AddOperand( typeOperand ) );
         var getTypeFromHandle = typeof( Type ).GetMethod( nameof( Type.GetTypeFromHandle ) )!;
         _ir.Emit( IROp.Call, _ir.AddOperand( getTypeFromHandle ) );
 
         // Compare
         _ir.Emit( IROp.Ceq );
+        _ir.Emit( IROp.Branch, end );
+
+        _ir.MarkLabel( isNull );
+        _ir.EmitLoadConst( 0 );
+        _ir.MarkLabel( end );
     }
+
+    // The answer to a type test that doesn't need the value. The value can still do something.
+
+    private void LowerKnown( Expression value, bool answer )
+        => LowerExpression( Expression.Block( value, Expression.Constant( answer ) ) );
 
     // --- Quote ---
 

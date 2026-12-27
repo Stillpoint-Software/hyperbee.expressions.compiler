@@ -111,7 +111,7 @@ HEC supports all standard `ExpressionType` values, plus all `Hyperbee.Expression
 Patterns not supported by FastExpressionCompiler that HEC handles include:
 
 - `RuntimeVariables` expressions (`IRuntimeVariables`)
-- `Dynamic` expressions
+- `Dynamic` expressions, with `Compile()`
 - Certain complex `TryCatch` patterns with result values
 - Nested lambda closures over struct fields
 

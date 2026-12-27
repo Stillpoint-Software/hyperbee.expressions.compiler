@@ -57,7 +57,7 @@ internal sealed class ConstantBranchEliminator : ExpressionVisitor
         // tree scoping already forbids jumping into a block from outside, and this runs on
         // the caller's tree before any lowering, so the tree still obeys that rule -- but
         // the check is cheap and the failure would be an invalid-program defect.
-        return DefinesLabel( dead ) ? visited : Retype( live, visited.Type );
+        return DefinesLabel( dead ) ? visited : Retype( Copy( live ), visited.Type );
     }
 
     protected override Expression VisitSwitch( SwitchExpression node )
@@ -89,7 +89,7 @@ internal sealed class ConstantBranchEliminator : ExpressionVisitor
         {
             foreach ( var testValue in switchCase.TestValues )
             {
-                if ( !Equals( ( (ConstantExpression) testValue ).Value, value.Value ) )
+                if ( !AreEqual( value.Type, ( (ConstantExpression) testValue ).Value, value.Value ) )
                     continue;
 
                 match = switchCase;
@@ -114,7 +114,31 @@ internal sealed class ConstantBranchEliminator : ExpressionVisitor
         if ( match != null && visited.DefaultBody != null && DefinesLabel( visited.DefaultBody ) )
             return visited;
 
-        return Retype( live, visited.Type );
+        return Retype( Copy( live ), visited.Type );
+    }
+
+    // What == says, which is not always what Equals says: NaN is not NaN, and two objects are equal
+    // only when they are the same one.
+
+    private static bool AreEqual( Type type, object? left, object? right )
+    {
+        if ( !type.IsValueType )
+            return ReferenceEquals( left, right );
+
+        return left is not ( double.NaN or float.NaN ) && Equals( left, right );
+    }
+
+    // A branch gives a value. On its own, a variable, a field or an element is also a place, and a
+    // call that takes it by reference, or that changes a struct, would write to it. A block gives a
+    // value too.
+
+    private static Expression Copy( Expression branch )
+    {
+        var isPlace = branch.NodeType is
+            ExpressionType.Parameter or ExpressionType.MemberAccess or ExpressionType.Index or ExpressionType.ArrayIndex or
+            ExpressionType.Call or ExpressionType.Unbox or ExpressionType.Extension;
+
+        return isPlace && branch.Type != typeof( void ) ? Expression.Block( branch ) : branch;
     }
 
     internal static Expression Retype( Expression chosen, Type target )

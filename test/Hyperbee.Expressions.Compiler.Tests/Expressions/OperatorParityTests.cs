@@ -105,23 +105,12 @@ public class OperatorParityTests
     [DataRow( ExpressionType.RightShiftAssign )]
     public void Binary_ShouldMatchTheSystemCompiler( ExpressionType operation )
     {
-        CompareAll( Pairs().Where( pair => IsSupported( operation, pair.Left, pair.Right ) ),
+        CompareAll( Pairs(),
             ( x, y ) => MakeBinary( operation, x, y, false, null ),
             ( x, y ) => MakeBinary( operation, x, y, true, null ) );
     }
 
     private static IEnumerable<(Type Left, Type Right)> Pairs() => Types.SelectMany( _ => Types, ( left, right ) => (left, right) );
-
-    // C# has no ?? of a decimal and an enum, and this compiler doesn't take one
-
-    private static bool IsSupported( ExpressionType operation, Type left, Type right )
-    {
-        left = Nullable.GetUnderlyingType( left ) ?? left;
-        right = Nullable.GetUnderlyingType( right ) ?? right;
-
-        return operation != ExpressionType.Coalesce ||
-               !( left == typeof( decimal ) && right.IsEnum || left.IsEnum && right == typeof( decimal ) );
-    }
 
     private static void CompareAll( IEnumerable<(Type Left, Type Right)> pairs, params Func<Expression, Expression, Expression>[] operations )
     {

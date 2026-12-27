@@ -100,7 +100,7 @@ The method can belong to an assembly that is saved to a file, such as one from
   assembly then needs `Hyperbee.Expressions` when it runs.
 - **Constants** can be primitives, strings, `null`, enums, `decimal`, `DateTime`,
   `DateTimeOffset`, `TimeSpan`, `Guid` and `Type`. A constant that refers to any other object
-  in memory, or a quoted expression tree, throws `NotSupportedException`.
+  in memory, a quoted expression tree, or a `Dynamic` expression throws `NotSupportedException`.
 
 ```csharp
 var typeBuilder = moduleBuilder.DefineType( "MyType" );

@@ -124,15 +124,8 @@ public class OperatorMatrixTests
         {
             foreach ( var rightType in all )
             {
-                // System accepts a decimal with an enum, which it can't convert
-
-                if ( IsEither( typeof( decimal ) ) && IsEither( typeof( DayOfWeek ) ) )
-                    continue;
-
                 var left = Parameter( leftType, "a" );
                 var right = Parameter( rightType, "b" );
-
-                bool IsEither( Type type ) => type.IsAssignableFrom( leftType ) || type.IsAssignableFrom( rightType ) || Nullable.GetUnderlyingType( leftType ) == type || Nullable.GetUnderlyingType( rightType ) == type;
 
                 try
                 {
