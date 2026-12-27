@@ -73,14 +73,16 @@ internal sealed class TableExporter : ExporterBase
         if ( hyperbee == null || other == null )
             return NotSupported;
 
-        // "1.25x slower" can be read as more than twice the time, so a small difference is a percentage
+        // "1.25x slower" can be read as more than twice the time, so a small difference is a percentage.
+        // Both percentages compare speed or time with the other compiler, and one that rounds to zero is a tie.
 
         var speed = other.Value.Nanoseconds / hyperbee.Value.Nanoseconds;
 
         return speed switch
         {
             >= 2 => string.Create( CultureInfo.InvariantCulture, $"{speed:F1}x as fast" ),
-            >= 1 => string.Create( CultureInfo.InvariantCulture, $"{( 1 - 1 / speed ) * 100:F0}% faster" ),
+            > 0.995 and < 1.005 => "same",
+            >= 1 => string.Create( CultureInfo.InvariantCulture, $"{( speed - 1 ) * 100:F0}% faster" ),
             > 0.5 => string.Create( CultureInfo.InvariantCulture, $"{( 1 / speed - 1 ) * 100:F0}% slower" ),
             _ => string.Create( CultureInfo.InvariantCulture, $"takes {1 / speed:F1}x as long" )
         };

@@ -45,10 +45,9 @@ services.AddSingleton<IExpressionCompiler>( HyperbeeExpressionCompiler.Instance 
 
 ## Highlights
 
-- **9.3-48x faster** compilation than the System compiler
-- **1.15-1.53x** of FastExpressionCompiler (FEC) compilation time
-- **29-57% fewer** allocations than the System compiler
-- **16-24x faster** coroutine execution than the System compiler; FEC does not support coroutines
+- Compiles **10-46x as fast** as the System compiler
+- Compiles small expressions 13-49% slower than FastExpressionCompiler (FEC), and a large one 2.2x as fast
+- Runs coroutines that don't suspend **14-23x as fast** as the System compiler
 - Supports all expression patterns -- including those FEC does not support
 - Fully compatible with `AsyncBlockExpression` state machines via ambient context
 - `IExpressionCompiler` interface for DI-friendly injection
