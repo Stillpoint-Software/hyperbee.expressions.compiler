@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Hyperbee.Expressions.Compiler.Internal;
 
 namespace Hyperbee.Expressions.Compiler.Lowering;
 
@@ -23,7 +24,7 @@ namespace Hyperbee.Expressions.Compiler.Lowering;
 /// -- checked overflow, NaN ordering, nullable lifted operators, nullable bool three-valued
 /// logic, decimal -- arise here. Keeping the two apart is what makes this safe.
 /// </remarks>
-internal sealed class ConstantBranchEliminator : ExpressionVisitor
+internal sealed class ConstantBranchEliminator : DeepVisitor
 {
     private static readonly ConstantBranchEliminator Instance = new();
 
@@ -148,16 +149,17 @@ internal sealed class ConstantBranchEliminator : ExpressionVisitor
 
         // A conditional or switch may carry a declared type wider than either branch, so the
         // surviving branch is widened back to it rather than narrowing the node's type under
-        // whatever is reading it.
-        return target == typeof( void )
-            ? Expression.Block( typeof( void ), chosen )
+        // whatever is reading it. A block does that where it can, because a jump can enter a
+        // block, and it can't enter a conversion.
+        return target == typeof( void ) || ( !target.IsValueType && !chosen.Type.IsValueType && target.IsAssignableFrom( chosen.Type ) )
+            ? Expression.Block( target, chosen )
             : Expression.Convert( chosen, target );
     }
 
     private static bool DefinesLabel( Expression? node ) => node != null && LabelFinder.Any( node );
 
     /// <summary>Finds whether a subtree defines a label, stopping at the first one.</summary>
-    private sealed class LabelFinder : ExpressionVisitor
+    private sealed class LabelFinder : DeepVisitor
     {
         private bool _found;
 

@@ -44,7 +44,7 @@ internal sealed class MethodCompiler : ICoroutineDelegateBuilder, ICoroutineMeth
         {
             lambda = ConstantBranchEliminator.Eliminate( lambda );
             lambda = ExtensionReducer.Reduce( lambda );
-            lambda = CoroutineClosureRewriter.Rewrite( lambda );
+            lambda = CoroutineFinder.Rewrite( lambda );
 
             compiler.EmitBody( lambda.Parameters, lambda.Body, lambda.ReturnType, method );
         }

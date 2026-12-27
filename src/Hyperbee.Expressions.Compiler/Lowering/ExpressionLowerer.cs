@@ -3,6 +3,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using Hyperbee.Expressions.Compiler.Internal;
 using Hyperbee.Expressions.Compiler.IR;
 using Hyperbee.Expressions.CompilerServices;
 
@@ -27,13 +28,14 @@ public class ExpressionLowerer
 
     // Lazy-initialized maps: avoid allocation overhead for simple expressions
     private Dictionary<ParameterExpression, int>? _localMap;
-    private Dictionary<LabelTarget, int>? _labelMap;
+    private Dictionary<LabelTarget, (int Label, bool IsMarked)>? _labelMap;
     private Dictionary<LabelTarget, int>? _labelValueLocalMap;
     private Dictionary<ParameterExpression, int>? _strongBoxLocalMap;
     private Dictionary<LambdaExpression, ClosureInfo>? _closureInfoMap;
 
     private int _argOffset;
     private bool _discardResult;
+    private bool _usesLabels;
 
     // True while the expression being lowered may have values beneath it on the evaluation
     // stack, such as the left side of an addition while the right side is lowered.
@@ -195,6 +197,9 @@ public class ExpressionLowerer
             _ir.Emit( IROp.Pop );
 
         _ir.Emit( IROp.Ret );
+
+        if ( _usesLabels )
+            LabelValidator.Validate( body );
     }
 
     // A generic type over a type that is still being built has no members to look up, so a
@@ -249,8 +254,16 @@ public class ExpressionLowerer
         return mark;
     }
 
-    private void PopScope( int mark )
+    private void PopScope( int mark, IReadOnlyList<ParameterExpression> variables )
     {
+        // Out of scope, a variable is one that nothing declares
+
+        for ( var index = 0; index < variables.Count; index++ )
+        {
+            _localMap?.Remove( variables[index] );
+            _strongBoxLocalMap?.Remove( variables[index] );
+        }
+
         if ( _scopeStack == null )
             return;
 
@@ -260,13 +273,9 @@ public class ExpressionLowerer
 
             if ( local is { } localIndex )
                 _localMap![variable] = localIndex;
-            else
-                _localMap?.Remove( variable );
 
             if ( box is { } boxIndex )
                 _strongBoxLocalMap![variable] = boxIndex;
-            else
-                _strongBoxLocalMap?.Remove( variable );
         }
 
         _scopeStack.RemoveRange( mark, _scopeStack.Count - mark );
@@ -276,6 +285,12 @@ public class ExpressionLowerer
     {
         if ( node == null )
             return;
+
+        if ( !StackGuard.HasRoom )
+        {
+            LowerOnNewStack( node );
+            return;
+        }
 
         // An exception block has to be entered with an empty stack, and leaving one empties
         // the stack. A jump needs the same depth at both ends. So when either sits inside a
@@ -340,6 +355,10 @@ public class ExpressionLowerer
                 break;
         }
     }
+
+    // Apart from LowerExpression, which would otherwise allocate for the lambda at every node
+
+    private void LowerOnNewStack( Expression node ) => StackGuard.Run( () => LowerExpression( node ) );
 
     private void LowerNode( Expression node )
     {
@@ -553,7 +572,11 @@ public class ExpressionLowerer
                 break;
 
             default:
-                if ( node.CanReduce )
+                if ( node is InlinedBody inlined )
+                {
+                    LowerInlinedBody( inlined.Body );
+                }
+                else if ( node.CanReduce )
                 {
                     LowerExpression( node.Reduce() );
                 }
@@ -713,12 +736,17 @@ public class ExpressionLowerer
         }
         else
         {
-            // Variable not yet declared -- declare as local
-            var local = _ir.DeclareLocal( node.Type, node.Name );
-            ( _localMap ??= new( 8 ) )[node] = local;
-            _ir.Emit( IROp.LoadLocal, local );
+            throw NotDeclared( node );
         }
     }
+
+    private static InvalidOperationException NotDeclared( ParameterExpression variable ) =>
+        new( $"Variable '{variable.Name}' of type '{variable.Type}' is used where nothing declares it." );
+
+    // The box that a captured variable lives in
+
+    private int BoxOf( ParameterExpression variable ) =>
+        _strongBoxLocalMap != null && _strongBoxLocalMap.TryGetValue( variable, out var box ) ? box : throw NotDeclared( variable );
 
     private void LowerBinary( BinaryExpression node )
     {
@@ -743,9 +771,7 @@ public class ExpressionLowerer
         // Non-lifted operator overload -- emit as direct method call
         if ( node.Method != null )
         {
-            LowerExpression( node.Left );
-            LowerExpression( node.Right );
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            LowerOperator( node.Method, node.Left, node.Right );
             return;
         }
 
@@ -808,12 +834,47 @@ public class ExpressionLowerer
         return true;
     }
 
+    /// <summary>
+    /// Calls the method of an operator, which can take its operands by reference.
+    /// </summary>
+    private void LowerOperator( MethodInfo method, params Expression[] operands )
+    {
+        var writeBacks = LowerArguments( method.GetParameters(), operands );
+
+        _ir.Emit( IROp.Call, _ir.AddOperand( method ) );
+        WriteBack( writeBacks );
+    }
+
+    /// <summary>
+    /// Puts the operand on the stack in the form that the operator's method takes. One that is passed by
+    /// reference is copied to a local, because a value from inside a nullable has no place of its own.
+    /// </summary>
+    private void EmitOperand( MethodInfo? method, int index, Type type )
+    {
+        if ( method == null || !method.GetParameters()[index].ParameterType.IsByRef )
+            return;
+
+        var temp = _ir.DeclareLocal( type, "$operand" );
+        _ir.Emit( IROp.StoreLocal, temp );
+        _ir.Emit( IROp.LoadAddress, temp );
+    }
+
+    /// <summary>
+    /// Cuts a result to the size of its type, because the stack calculates in 32 bits.
+    /// </summary>
+    private void EmitCut( Type type )
+    {
+        if ( type == typeof( byte ) || type == typeof( sbyte ) || type == typeof( short ) || type == typeof( ushort ) )
+            _ir.Emit( IROp.Convert, _ir.AddOperand( type ) );
+    }
+
     private void EmitBinaryOp( ExpressionType nodeType, Type leftType )
     {
         switch ( nodeType )
         {
             case ExpressionType.Add:
                 _ir.Emit( IROp.Add );
+                EmitCut( leftType );
                 break;
             case ExpressionType.AddChecked:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.AddCheckedUn : IROp.AddChecked );
@@ -821,6 +882,7 @@ public class ExpressionLowerer
                 break;
             case ExpressionType.Subtract:
                 _ir.Emit( IROp.Sub );
+                EmitCut( leftType );
                 break;
             case ExpressionType.SubtractChecked:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.SubCheckedUn : IROp.SubChecked );
@@ -828,6 +890,7 @@ public class ExpressionLowerer
                 break;
             case ExpressionType.Multiply:
                 _ir.Emit( IROp.Mul );
+                EmitCut( leftType );
                 break;
             case ExpressionType.MultiplyChecked:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.MulCheckedUn : IROp.MulChecked );
@@ -835,6 +898,7 @@ public class ExpressionLowerer
                 break;
             case ExpressionType.Divide:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.DivUn : IROp.Div );
+                EmitCut( leftType ); // the lowest value divided by -1
                 break;
             case ExpressionType.Modulo:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.RemUn : IROp.Rem );
@@ -850,6 +914,7 @@ public class ExpressionLowerer
                 break;
             case ExpressionType.LeftShift:
                 _ir.Emit( IROp.LeftShift );
+                EmitCut( leftType );
                 break;
             case ExpressionType.RightShift:
                 _ir.Emit( IsUnsigned( leftType ) ? IROp.RightShiftUn : IROp.RightShift );
@@ -989,8 +1054,10 @@ public class ExpressionLowerer
             _ir.MarkLabel( compareLabel );
             _ir.Emit( IROp.LoadAddress, tempA );
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultA ) );
+            EmitOperand( node.Method, 0, underlyingType );
             _ir.Emit( IROp.LoadAddress, tempB );
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultB ) );
+            EmitOperand( node.Method, 1, getValueOrDefaultB.ReturnType );
             EmitLiftedOp( node, underlyingType );
             _ir.Emit( IROp.StoreLocal, resultLocal );
             _ir.Emit( IROp.Branch, endLabel );
@@ -1024,8 +1091,10 @@ public class ExpressionLowerer
             // Both have values: compare
             _ir.Emit( IROp.LoadAddress, tempA );
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultA ) );
+            EmitOperand( node.Method, 0, underlyingType );
             _ir.Emit( IROp.LoadAddress, tempB );
             _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultB ) );
+            EmitOperand( node.Method, 1, getValueOrDefaultB.ReturnType );
             EmitLiftedOp( node, underlyingType );
             _ir.Emit( IROp.StoreLocal, resultLocal );
 
@@ -1086,8 +1155,10 @@ public class ExpressionLowerer
         // Both have values: extract, apply op, wrap
         _ir.Emit( IROp.LoadAddress, tempA );
         _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultA ) );
+        EmitOperand( node.Method, 0, underlyingType );
         _ir.Emit( IROp.LoadAddress, tempB );
         _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefaultB ) );
+        EmitOperand( node.Method, 1, getValueOrDefaultB.ReturnType );
 
         // When a method override exists (e.g., decimal operators, Math.Pow), call it directly.
         // Otherwise use the standard IL opcode.
@@ -1330,8 +1401,7 @@ public class ExpressionLowerer
         // Non-nullable operator overload
         if ( node.Method != null )
         {
-            LowerExpression( node.Operand );
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            LowerOperator( node.Method, node.Operand );
             return;
         }
 
@@ -1345,6 +1415,7 @@ public class ExpressionLowerer
         {
             case ExpressionType.Negate:
                 _ir.Emit( IROp.Negate );
+                EmitCut( type );
                 break;
             case ExpressionType.NegateChecked when IsFloatingPoint( type ):
                 _ir.Emit( IROp.Negate ); // it has no overflow, and 0 - 0 would lose the sign of -0
@@ -1372,10 +1443,12 @@ public class ExpressionLowerer
                 else
                 {
                     _ir.Emit( IROp.Not );
+                    EmitCut( type );
                 }
                 break;
             case ExpressionType.OnesComplement:
                 _ir.Emit( IROp.Not );
+                EmitCut( type );
                 break;
             case ExpressionType.UnaryPlus:
                 // No-op: value is already on the stack
@@ -1383,10 +1456,12 @@ public class ExpressionLowerer
             case ExpressionType.Increment:
                 _ir.EmitLoadConst( GetOneForType( type ) );
                 _ir.Emit( IROp.Add );
+                EmitCut( type );
                 break;
             case ExpressionType.Decrement:
                 _ir.EmitLoadConst( GetOneForType( type ) );
                 _ir.Emit( IROp.Sub );
+                EmitCut( type );
                 break;
             case ExpressionType.IsTrue:
                 // bool value is already on the stack as 0 or 1; no-op
@@ -1430,6 +1505,7 @@ public class ExpressionLowerer
         // on the extracted underlying value. Otherwise use the standard IL opcode.
         if ( node.Method != null )
         {
+            EmitOperand( node.Method, 0, underlyingType );
             _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
         }
         else
@@ -1456,7 +1532,8 @@ public class ExpressionLowerer
         var targetUnderlying = Nullable.GetUnderlyingType( targetType );
 
         // A lifted conversion changes the value inside, unless its method takes the nullable itself
-        var takesNullable = node.Method != null && node.Method.GetParameters()[0].ParameterType == sourceType;
+        var parameterType = node.Method?.GetParameters()[0].ParameterType;
+        var takesNullable = ( parameterType is { IsByRef: true } ? parameterType.GetElementType() : parameterType ) == sourceType;
 
         // Nullable<S> -> Nullable<T>: null-propagating conversion
         if ( sourceUnderlying != null && targetUnderlying != null && !takesNullable && ( sourceType != targetType || node.Method != null ) )
@@ -1465,7 +1542,23 @@ public class ExpressionLowerer
             return;
         }
 
-        LowerExpression( node.Operand );
+        var isUnwrapped = sourceUnderlying != null && !takesNullable;
+        var writeBacks = default( List<Action> );
+
+        // A method whose result is made nullable is given a copy, also when it takes a reference
+        var isCopied = targetUnderlying != null && node.Method?.ReturnType == targetUnderlying;
+
+        if ( node.Method != null && !isUnwrapped && !isCopied )
+        {
+            writeBacks = LowerArguments( node.Method.GetParameters(), [node.Operand] );
+        }
+        else
+        {
+            LowerExpression( node.Operand );
+
+            if ( !isUnwrapped )
+                EmitOperand( node.Method, 0, sourceType );
+        }
 
         // Identity conversion -- no-op
         if ( sourceType == targetType && node.Method == null )
@@ -1474,8 +1567,6 @@ public class ExpressionLowerer
         // The conversions of a value: S -> T, Nullable<S> -> T and S -> Nullable<T>
         if ( node.Method != null || ( sourceType.IsValueType && targetType.IsValueType ) )
         {
-            var isUnwrapped = sourceUnderlying != null && !takesNullable;
-
             // Nullable<S>.Value throws when there is none
             if ( isUnwrapped )
             {
@@ -1483,6 +1574,7 @@ public class ExpressionLowerer
                 _ir.Emit( IROp.StoreLocal, temp );
                 _ir.Emit( IROp.LoadAddress, temp );
                 _ir.Emit( IROp.Call, _ir.AddOperand( sourceType.GetProperty( "Value" )!.GetGetMethod()! ) );
+                EmitOperand( node.Method, 0, sourceUnderlying! );
             }
 
             EmitValueConvert( node, isUnwrapped ? sourceUnderlying! : sourceType, targetUnderlying ?? targetType );
@@ -1492,6 +1584,7 @@ public class ExpressionLowerer
             if ( isWrapped )
                 _ir.Emit( IROp.NewObj, _ir.AddOperand( targetType.GetConstructor( [targetUnderlying!] )! ) );
 
+            WriteBack( writeBacks );
             return;
         }
 
@@ -1585,6 +1678,7 @@ public class ExpressionLowerer
         _ir.Emit( IROp.LoadAddress, srcLocal );
         _ir.Emit( IROp.Call, _ir.AddOperand( getValueOrDefault ) );
 
+        EmitOperand( node.Method, 0, sourceUnderlying );
         EmitValueConvert( node, sourceUnderlying, targetUnderlying );
 
         // Wrap in Nullable<T>, unless the method gives one, which can be null
@@ -1883,9 +1977,7 @@ public class ExpressionLowerer
                 return;
 
             case BinaryExpression { NodeType: ExpressionType.ArrayIndex } element:
-                LowerExpression( element.Left );
-                LowerExpression( element.Right );
-                _ir.Emit( IROp.LoadElementAddress, _ir.AddOperand( element.Type ) );
+                EmitElementAddress( element.Left, [element.Right], element.Type );
                 return;
 
             case IndexExpression { Indexer: null } element:
@@ -1919,7 +2011,7 @@ public class ExpressionLowerer
         foreach ( var index in indexes )
             LowerExpression( index );
 
-        if ( indexes.Count == 1 )
+        if ( array.Type.IsSZArray )
             _ir.Emit( IROp.LoadElementAddress, _ir.AddOperand( elementType ) );
         else
             _ir.Emit( IROp.Call, _ir.AddOperand( array.Type.GetMethod( "Address" )! ) );
@@ -1976,6 +2068,9 @@ public class ExpressionLowerer
             return;
         }
 
+        if ( node.Constructor.DeclaringType!.IsAbstract )
+            throw new InvalidOperationException( $"Can't make an instance of the abstract type '{node.Constructor.DeclaringType}'." );
+
         var writeBacks = LowerArguments( node.Constructor.GetParameters(), node.Arguments );
 
         _ir.Emit( IROp.NewObj, _ir.AddOperand( node.Constructor ) );
@@ -1992,7 +2087,7 @@ public class ExpressionLowerer
         }
         finally
         {
-            PopScope( mark );
+            PopScope( mark, node.Variables );
         }
     }
 
@@ -2020,6 +2115,8 @@ public class ExpressionLowerer
                 ( _localMap ??= new( 8 ) )[variable] = local;
             }
         }
+
+        DefineLabelsOf( node );
 
         // Lower all expressions in the block
         for ( var i = 0; i < node.Expressions.Count; i++ )
@@ -2107,10 +2204,7 @@ public class ExpressionLowerer
             }
             else
             {
-                // Variable not yet declared -- declare as local
-                var local = _ir.DeclareLocal( variable.Type, variable.Name );
-                ( _localMap ??= new( 8 ) )[variable] = local;
-                _ir.Emit( IROp.StoreLocal, local );
+                throw NotDeclared( variable );
             }
         }
         else if ( node.Left is MemberExpression member )
@@ -2149,9 +2243,10 @@ public class ExpressionLowerer
         }
         else if ( node.Left is IndexExpression indexExpr )
         {
-            var instance = indexExpr.Object!;
+            var instance = indexExpr.Object; // none for a static property
 
-            LowerInstance( instance );
+            if ( instance != null )
+                LowerInstance( instance );
 
             foreach ( var arg in indexExpr.Arguments )
                 LowerExpression( arg );
@@ -2165,11 +2260,11 @@ public class ExpressionLowerer
                     var setter = indexExpr.Indexer.GetSetMethod( true )
                         ?? throw new InvalidOperationException( $"Indexer '{indexExpr.Indexer.Name}' has no setter." );
 
-                    EmitCall( instance.Type, setter );
+                    EmitCall( instance?.Type, setter );
                 }
-                else if ( indexExpr.Arguments.Count > 1 )
+                else if ( !instance!.Type.IsSZArray )
                 {
-                    // Multi-dimensional array: call the runtime-generated Set(i1, i2, ..., value) method.
+                    // More than one dimension, or one that doesn't start at 0: call the runtime-generated Set(i1, i2, ..., value) method.
                     _ir.Emit( IROp.Call, _ir.AddOperand( instance.Type.GetMethod( "Set" )! ) );
                 }
                 else
@@ -2240,6 +2335,11 @@ public class ExpressionLowerer
 
     private void LowerTryCatch( TryExpression node )
     {
+        // The runtime allows no exception block inside a filter
+
+        if ( _regionStack != null && _regionStack.Contains( RegionKind.Filter ) )
+            throw new InvalidOperationException( "A try expression can't be inside an exception filter." );
+
         var isVoid = node.Type == typeof( void );
 
         // For non-void try expressions, declare a temp to hold the result
@@ -2274,9 +2374,8 @@ public class ExpressionLowerer
         {
             // The handler variable is scoped to the handler, so an outer binding of the
             // same instance is restored once the handler ends.
-            var handlerMark = handler.Variable != null
-                ? PushScope( [handler.Variable] )
-                : -1;
+            IReadOnlyList<ParameterExpression> declared = handler.Variable != null ? [handler.Variable] : [];
+            var handlerMark = PushScope( declared );
 
             if ( handler.Filter != null )
             {
@@ -2344,8 +2443,7 @@ public class ExpressionLowerer
             // Leave the catch block
             _ir.Emit( IROp.Leave, endLabel );
 
-            if ( handlerMark >= 0 )
-                PopScope( handlerMark );
+            PopScope( handlerMark, declared );
         }
 
         // Lower finally block
@@ -2434,13 +2532,59 @@ public class ExpressionLowerer
 
     private int GetOrCreateLabel( LabelTarget target )
     {
+        _usesLabels = true;
         _labelMap ??= new( 4 );
-        if ( !_labelMap.TryGetValue( target, out var labelIndex ) )
+
+        if ( !_labelMap.TryGetValue( target, out var known ) )
+            _labelMap[target] = known = (_ir.DefineLabel(), false);
+
+        return known.Label;
+    }
+
+    /// <summary>
+    /// Gives the label for a place that defines the target. The same target can be defined again, where
+    /// the first place is out of scope, so a label that has its place already is replaced by a new one.
+    /// </summary>
+    private int DefineLabel( LabelTarget target )
+    {
+        if ( _labelMap != null && _labelMap.TryGetValue( target, out var known ) && known.IsMarked )
+            _labelMap.Remove( target );
+
+        return GetOrCreateLabel( target );
+    }
+
+    // The labels directly in a block can be jumped to from anywhere in it, so they are defined on
+    // the way in. A jump to an earlier place with the same target would otherwise be taken.
+
+    private void DefineLabelsOf( Expression? node )
+    {
+        if ( node is not BlockExpression block )
+            return;
+
+        for ( var i = 0; i < block.Expressions.Count; i++ )
         {
-            labelIndex = _ir.DefineLabel();
-            _labelMap[target] = labelIndex;
+            if ( block.Expressions[i] is LabelExpression label )
+                DefineLabel( label.Target );
         }
-        return labelIndex;
+    }
+
+    private void MarkLabel( LabelTarget target, int label )
+    {
+        _ir.MarkLabel( label );
+        _labelMap![target] = (label, true);
+    }
+
+    /// <summary>
+    /// Lowers the body of a lambda that runs in place. It has labels of its own, and may be here twice.
+    /// </summary>
+    private void LowerInlinedBody( Expression body )
+    {
+        var (labels, values) = (_labelMap, _labelValueLocalMap);
+        (_labelMap, _labelValueLocalMap) = (null, null);
+
+        LowerExpression( body );
+
+        (_labelMap, _labelValueLocalMap) = (labels, values);
     }
 
     private int GetOrCreateLabelValueLocal( LabelTarget target )
@@ -2475,7 +2619,7 @@ public class ExpressionLowerer
 
     private void LowerLabel( LabelExpression node )
     {
-        var labelIndex = GetOrCreateLabel( node.Target );
+        var labelIndex = DefineLabel( node.Target );
 
         if ( node.Target.Type != typeof( void ) )
         {
@@ -2490,7 +2634,7 @@ public class ExpressionLowerer
             }
 
             // Mark the label (Goto targets arrive here, skipping default store)
-            _ir.MarkLabel( labelIndex );
+            MarkLabel( node.Target, labelIndex );
 
             // Load the value
             _ir.Emit( IROp.LoadLocal, valueLocal );
@@ -2498,7 +2642,7 @@ public class ExpressionLowerer
         else
         {
             // Void label -- just mark the label
-            _ir.MarkLabel( labelIndex );
+            MarkLabel( node.Target, labelIndex );
 
             if ( node.DefaultValue != null && node.DefaultValue.Type != typeof( void ) )
             {
@@ -2517,7 +2661,7 @@ public class ExpressionLowerer
         int continueLabel;
         if ( node.ContinueLabel != null )
         {
-            continueLabel = GetOrCreateLabel( node.ContinueLabel );
+            continueLabel = DefineLabel( node.ContinueLabel );
         }
         else
         {
@@ -2527,7 +2671,7 @@ public class ExpressionLowerer
         int breakLabel;
         if ( node.BreakLabel != null )
         {
-            breakLabel = GetOrCreateLabel( node.BreakLabel );
+            breakLabel = DefineLabel( node.BreakLabel );
         }
         else
         {
@@ -2535,7 +2679,10 @@ public class ExpressionLowerer
         }
 
         // continueLabel:
-        _ir.MarkLabel( continueLabel );
+        if ( node.ContinueLabel != null )
+            MarkLabel( node.ContinueLabel, continueLabel );
+        else
+            _ir.MarkLabel( continueLabel );
 
         // Lower body
         LowerExpression( node.Body );
@@ -2550,7 +2697,10 @@ public class ExpressionLowerer
         _ir.Emit( IROp.Branch, continueLabel );
 
         // breakLabel:
-        _ir.MarkLabel( breakLabel );
+        if ( node.BreakLabel != null )
+            MarkLabel( node.BreakLabel, breakLabel );
+        else
+            _ir.MarkLabel( breakLabel );
 
         // If the loop has a non-void break label, load the value
         if ( node.BreakLabel != null && node.BreakLabel.Type != typeof( void ) )
@@ -2565,6 +2715,13 @@ public class ExpressionLowerer
     private void LowerSwitch( SwitchExpression node )
     {
         var isVoid = node.Type == typeof( void );
+
+        // One case can jump to a label in another
+
+        foreach ( var switchCase in node.Cases )
+            DefineLabelsOf( switchCase.Body );
+
+        DefineLabelsOf( node.DefaultBody );
 
         // Lower the switch value and store in a temp
         LowerExpression( node.SwitchValue );
@@ -2592,12 +2749,14 @@ public class ExpressionLowerer
             // Nullables are not compared by one instruction, and a comparison method may take
             // the values inside them. An Equal node knows how to do both.
 
-            ParameterExpression? nullableValue = null;
+            // It also knows a comparison method that takes a reference.
 
-            if ( Nullable.GetUnderlyingType( node.SwitchValue.Type ) != null )
+            ParameterExpression? heldValue = null;
+
+            if ( Nullable.GetUnderlyingType( node.SwitchValue.Type ) != null || TakesReference( node.Comparison ) )
             {
-                nullableValue = Expression.Variable( node.SwitchValue.Type, "$switchValue" );
-                ( _localMap ??= new( 8 ) )[nullableValue] = switchValueLocal;
+                heldValue = Expression.Variable( node.SwitchValue.Type, "$switchValue" );
+                ( _localMap ??= new( 8 ) )[heldValue] = switchValueLocal;
             }
 
             for ( var i = 0; i < node.Cases.Count; i++ )
@@ -2606,9 +2765,9 @@ public class ExpressionLowerer
 
                 foreach ( var testValue in switchCase.TestValues )
                 {
-                    if ( nullableValue != null )
+                    if ( heldValue != null )
                     {
-                        LowerExpression( Expression.Equal( nullableValue, testValue, false, node.Comparison ) );
+                        LowerExpression( Expression.Equal( heldValue, testValue, false, node.Comparison ) );
                         _ir.Emit( IROp.BranchTrue, caseLabels[i] );
                         continue;
                     }
@@ -2673,6 +2832,20 @@ public class ExpressionLowerer
 
         _ir.MarkLabel( endLabel );
         // Non-void: result is on the stack from whichever arm was taken.
+    }
+
+    private static bool TakesReference( MethodInfo? method )
+    {
+        if ( method != null )
+        {
+            foreach ( var parameter in method.GetParameters() )
+            {
+                if ( parameter.ParameterType.IsByRef )
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -2784,49 +2957,23 @@ public class ExpressionLowerer
 
     private void LowerNewArrayBounds( NewArrayExpression node )
     {
-        var elementType = node.Type.GetElementType()!;
+        // A size can have any whole number type, nullable or not. IL takes an int.
 
-        if ( node.Expressions.Count == 1 )
+        foreach ( var size in node.Expressions )
+            LowerExpression( size.Type == typeof( int ) ? size : Expression.ConvertChecked( size, typeof( int ) ) );
+
+        if ( node.Type.IsSZArray )
         {
-            // Single dimension: push length, newarr
-            LowerExpression( node.Expressions[0] );
-            _ir.Emit( IROp.NewArray, _ir.AddOperand( elementType ) );
+            _ir.Emit( IROp.NewArray, _ir.AddOperand( node.Type.GetElementType()! ) );
+            return;
         }
-        else
-        {
-            // Multi-dimensional: call Array.CreateInstance(Type, int[])
-            // Build the bounds array
-            var boundsCount = node.Expressions.Count;
 
-            // Push element type using ldtoken + Type.GetTypeFromHandle (Type objects cannot be
-            // embedded directly in IL as constants).
-            _ir.Emit( IROp.LoadToken, _ir.AddOperand( elementType ) );
-            var getTypeFromHandle = typeof( Type ).GetMethod(
-                nameof( Type.GetTypeFromHandle ),
-                [typeof( RuntimeTypeHandle )] )!;
-            _ir.Emit( IROp.Call, _ir.AddOperand( getTypeFromHandle ) );
+        // An array with more dimensions has a constructor that takes the size of each
 
-            // Create int[] for bounds
-            _ir.EmitLoadConst( boundsCount );
-            _ir.Emit( IROp.NewArray, _ir.AddOperand( typeof( int ) ) );
+        var sizes = new Type[node.Expressions.Count];
+        Array.Fill( sizes, typeof( int ) );
 
-            for ( var i = 0; i < boundsCount; i++ )
-            {
-                _ir.Emit( IROp.Dup );
-                _ir.EmitLoadConst( i );
-                LowerExpression( node.Expressions[i] );
-                _ir.Emit( IROp.StoreElement, _ir.AddOperand( typeof( int ) ) );
-            }
-
-            // Call Array.CreateInstance(Type, int[])
-            var createInstanceMethod = typeof( Array ).GetMethod(
-                nameof( Array.CreateInstance ),
-                [typeof( Type ), typeof( int[] )] )!;
-            _ir.Emit( IROp.Call, _ir.AddOperand( createInstanceMethod ) );
-
-            // Cast to the actual multi-dimensional array type for IL type safety
-            _ir.Emit( IROp.CastClass, _ir.AddOperand( node.Type ) );
-        }
+        _ir.Emit( IROp.NewObj, _ir.AddOperand( node.Type.GetConstructor( sizes )! ) );
     }
 
     private void LowerArrayIndex( BinaryExpression node )
@@ -2834,7 +2981,18 @@ public class ExpressionLowerer
         // Lower array, lower index, ldelem
         LowerExpression( node.Left );
         LowerExpression( node.Right );
-        _ir.Emit( IROp.LoadElement, _ir.AddOperand( node.Type ) );
+        EmitLoadElement( node.Left.Type, node.Type );
+    }
+
+    // IL's own instructions are for arrays with one dimension that starts at 0. Any other array has
+    // methods that the runtime makes for it.
+
+    private void EmitLoadElement( Type arrayType, Type elementType )
+    {
+        if ( arrayType.IsSZArray )
+            _ir.Emit( IROp.LoadElement, _ir.AddOperand( elementType ) );
+        else
+            _ir.Emit( IROp.Call, _ir.AddOperand( arrayType.GetMethod( "Get" )! ) );
     }
 
     private void LowerArrayLength( UnaryExpression node )
@@ -2847,7 +3005,8 @@ public class ExpressionLowerer
 
     private void LowerIndex( IndexExpression node )
     {
-        LowerInstance( node.Object! );
+        if ( node.Object != null ) // none for a static property
+            LowerInstance( node.Object );
 
         foreach ( var arg in node.Arguments )
         {
@@ -2860,18 +3019,11 @@ public class ExpressionLowerer
             var getter = node.Indexer.GetGetMethod( true )
                 ?? throw new InvalidOperationException( $"Indexer '{node.Indexer.Name}' has no getter." );
 
-            EmitCall( node.Object!.Type, getter );
-        }
-        else if ( node.Arguments.Count > 1 )
-        {
-            // Multi-dimensional array access: call the runtime-generated Get(i1, i2, ...) method
-            var getMethod = node.Object!.Type.GetMethod( "Get" )!;
-            _ir.Emit( IROp.Call, _ir.AddOperand( getMethod ) );
+            EmitCall( node.Object?.Type, getter );
         }
         else
         {
-            // 1D array element access
-            _ir.Emit( IROp.LoadElement, _ir.AddOperand( node.Type ) );
+            EmitLoadElement( node.Object!.Type, node.Type );
         }
     }
 
@@ -2946,7 +3098,8 @@ public class ExpressionLowerer
 
     private void LowerMemberBinding( Type type, MemberBinding binding )
     {
-        _ir.Emit( IROp.Dup );
+        if ( !IsStatic( binding.Member ) ) // it takes no object
+            _ir.Emit( IROp.Dup );
 
         switch ( binding )
         {
@@ -2955,7 +3108,7 @@ public class ExpressionLowerer
 
                 if ( assignment.Member is FieldInfo field )
                 {
-                    _ir.Emit( IROp.StoreField, _ir.AddOperand( field ) );
+                    _ir.Emit( field.IsStatic ? IROp.StoreStaticField : IROp.StoreField, _ir.AddOperand( field ) );
                 }
                 else if ( assignment.Member is PropertyInfo property )
                 {
@@ -2985,13 +3138,26 @@ public class ExpressionLowerer
         }
     }
 
-    // Replaces the object on the stack with one of its members, which the bindings inside work on
+    private static bool IsStatic( MemberInfo member ) => member switch
+    {
+        FieldInfo field => field.IsStatic,
+        PropertyInfo property => ( property.GetGetMethod( true ) ?? property.GetSetMethod( true ) )!.IsStatic,
+        _ => false
+    };
+
+    // Replaces the object on the stack with one of its members, which the bindings inside work on.
+    // A static member needs no object there.
 
     private Type LowerBoundMember( Type type, MemberInfo member )
     {
         if ( member is FieldInfo field )
         {
-            _ir.Emit( field.FieldType.IsValueType ? IROp.LoadFieldAddress : IROp.LoadField, _ir.AddOperand( field ) );
+            var isValue = field.FieldType.IsValueType;
+
+            _ir.Emit( field.IsStatic
+                ? isValue ? IROp.LoadStaticFieldAddress : IROp.LoadStaticField
+                : isValue ? IROp.LoadFieldAddress : IROp.LoadField, _ir.AddOperand( field ) );
+
             return field.FieldType;
         }
 
@@ -3012,9 +3178,7 @@ public class ExpressionLowerer
         // Method-based coalescing
         if ( node.Method != null )
         {
-            LowerExpression( node.Left );
-            LowerExpression( node.Right );
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            LowerOperator( node.Method, node.Left, node.Right );
             return;
         }
 
@@ -3222,9 +3386,7 @@ public class ExpressionLowerer
 
         if ( node.Method != null )
         {
-            LowerExpression( node.Left );
-            LowerExpression( node.Right );
-            _ir.Emit( IROp.Call, _ir.AddOperand( node.Method ) );
+            LowerOperator( node.Method, node.Left, node.Right );
             return;
         }
 
@@ -3261,8 +3423,7 @@ public class ExpressionLowerer
             _ir.EmitLoadConst( i );
 
             // Load the StrongBox local for this variable
-            var boxLocal = _strongBoxLocalMap![variables[i]];
-            _ir.Emit( IROp.LoadLocal, boxLocal );
+            _ir.Emit( IROp.LoadLocal, BoxOf( variables[i] ) );
 
             _ir.Emit( IROp.StoreElement, _ir.AddOperand( typeof( IStrongBox ) ) );
         }
@@ -3467,7 +3628,7 @@ public class ExpressionLowerer
         {
             var captureType = closureInfo.Captures[i].Type;
             var strongBoxType = typeof( StrongBox<> ).MakeGenericType( captureType );
-            boxParams[i] = Expression.Parameter( strongBoxType, $"box_{closureInfo.Captures[i].Name}" );
+            boxParams[i] = Expression.Parameter( strongBoxType, ClosurePrefix + closureInfo.Captures[i].Name );
         }
 
         // Create parameter expressions for the original lambda's parameters
@@ -3564,10 +3725,16 @@ public class ExpressionLowerer
             return;
         }
 
-        // Generic delegate invocation -- lower the target and arguments
-        LowerExpression( node.Expression );
+        // An expression is compiled before it can be invoked
 
-        var invokeMethod2 = node.Expression.Type.GetMethod( "Invoke" )!;
+        var target = typeof( LambdaExpression ).IsAssignableFrom( node.Expression.Type )
+            ? Expression.Call( node.Expression, node.Expression.Type.GetMethod( nameof( LambdaExpression.Compile ), Type.EmptyTypes )! )
+            : node.Expression;
+
+        // Generic delegate invocation -- lower the target and arguments
+        LowerExpression( target );
+
+        var invokeMethod2 = target.Type.GetMethod( "Invoke", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance )!;
         var writeBacks = LowerArguments( invokeMethod2.GetParameters(), node.Arguments );
 
         _ir.Emit( IROp.CallVirt, _ir.AddOperand( invokeMethod2 ) );
@@ -3601,7 +3768,7 @@ public class ExpressionLowerer
         for ( var i = 0; i < innerCaptures.Count; i++ )
         {
             var strongBoxType = typeof( StrongBox<> ).MakeGenericType( innerCaptures[i].Type );
-            boxParams[i] = Expression.Parameter( strongBoxType, $"box_{innerCaptures[i].Name}" );
+            boxParams[i] = Expression.Parameter( strongBoxType, ClosurePrefix + innerCaptures[i].Name );
             boxTypes[i] = strongBoxType;
         }
 
@@ -3677,7 +3844,7 @@ public class ExpressionLowerer
         return scanner.Referenced;
     }
 
-    private sealed class ReferenceCollector : ExpressionVisitor
+    private sealed class ReferenceCollector : DeepVisitor
     {
         public HashSet<ParameterExpression> Referenced { get; } = [];
 
@@ -3739,6 +3906,21 @@ public class ExpressionLowerer
 
     // --- Closure infrastructure ---
 
+    // The name of a parameter that holds the box of a captured variable. One that is captured again
+    // gets the prefix again.
+
+    private const string ClosurePrefix = "$closure ";
+
+    internal static int ClosureDepth( string name )
+    {
+        var depth = 0;
+
+        while ( string.CompareOrdinal( name, depth * ClosurePrefix.Length, ClosurePrefix, 0, ClosurePrefix.Length ) == 0 )
+            depth++;
+
+        return depth;
+    }
+
     /// <summary>
     /// Contains info about a compiled closure: the inner delegate and which
     /// captured variables it needs as StrongBox arguments.
@@ -3750,7 +3932,7 @@ public class ExpressionLowerer
     /// with StrongBox&lt;T&gt;.Value field accesses. A declaration of the same variable
     /// object inside the lambda hides the captured one, so its references are left alone.
     /// </summary>
-    internal class CaptureRewriter : ExpressionVisitor
+    internal class CaptureRewriter : DeepVisitor
     {
         private readonly Dictionary<ParameterExpression, Expression> _replacements;
         private readonly List<ParameterExpression> _shadowed = [];

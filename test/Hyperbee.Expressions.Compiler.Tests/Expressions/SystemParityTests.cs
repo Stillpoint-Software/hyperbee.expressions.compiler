@@ -53,6 +53,12 @@ public class SystemParityTests
     public static int ToInt( Meters value ) => value.Value + 7;
     public static Meters Longer( Meters value ) => new( value.Value + 7 );
 
+    public static int Shared { get; set; }
+    public static Meters FromRef( ref int value ) => new( value++ );
+    public static int AddRef( ref int left, ref int right ) => left++ * 10 + right++;
+    public static int NegateRef( ref int value ) => -value++;
+    public static Expression<Func<int, int>> MakeLambda() => x => x + 1;
+
     private static MethodInfo Method( string name, params Type[] types )
     {
         var method = typeof( SystemParityTests ).GetMethod( name )!;
@@ -230,6 +236,120 @@ public class SystemParityTests
         Add( "dynamic convert", () => Dynamic( Binder.Convert( CSharpBinderFlags.ConvertExplicit, typeof( int ), context ), typeof( int ), Constant( 2.9, typeof( object ) ) ), 2 );
         Add( "dynamic variable", () => With( typeof( int ), x => Assign( x, Constant( 4 ) ), x => DynamicAdd( x, x ) ), 8 );
 
+        // The size of an array, which can have any whole number type
+
+        foreach ( var type in new[] { typeof( sbyte ), typeof( byte ), typeof( short ), typeof( ushort ), typeof( int ), typeof( uint ), typeof( long ), typeof( ulong ) } )
+        {
+            foreach ( var size in new[] { type, typeof( Nullable<> ).MakeGenericType( type ) } )
+            {
+                Expression Size( object value ) => Constant( System.Convert.ChangeType( value, type ), size );
+
+                Add( $"array of 3, {size}", () => ArrayLength( NewArrayBounds( typeof( int ), Size( 3 ) ) ), 3 );
+                Add( $"array of 2 by 3, {size}", () => Property( NewArrayBounds( typeof( int ), Constant( 2 ), Size( 3 ) ), "Length" ), 6 );
+
+                if ( type.Name[0] is 'S' or 'I' )
+                {
+                    Add( $"array of -1, {size}", () => NewArrayBounds( typeof( int ), Size( -1 ) ), typeof( OverflowException ) );
+                    Add( $"array of 2 by -1, {size}", () => NewArrayBounds( typeof( int ), Constant( 2 ), Size( -1 ) ), typeof( OverflowException ) );
+                }
+
+                if ( type == typeof( long ) || type == typeof( ulong ) )
+                {
+                    Add( $"array that is too long, {size}", () => NewArrayBounds( typeof( int ), Size( 1L << 32 ) ), typeof( OverflowException ) );
+                    Add( $"array that is too wide, {size}", () => NewArrayBounds( typeof( int ), Constant( 2 ), Size( 1L << 32 ) ), typeof( OverflowException ) );
+                }
+
+                if ( size != type )
+                {
+                    Add( $"array of null, {size}", () => NewArrayBounds( typeof( int ), Null( size ) ), typeof( InvalidOperationException ) );
+                    Add( $"array of 2 by null, {size}", () => NewArrayBounds( typeof( int ), Constant( 2 ), Null( size ) ), typeof( InvalidOperationException ) );
+                }
+            }
+        }
+
+        // An array of one dimension that does not start at 0
+
+        static Expression FromOne()
+        {
+            var array = Array.CreateInstance( typeof( int ), [2], [1] );
+            array.SetValue( 42, 1 );
+            array.SetValue( 43, 2 );
+            return Constant( array );
+        }
+
+        Add( "array from 1, access", () => ArrayAccess( FromOne(), Constant( 2 ) ), 43 );
+        Add( "array from 1, index", () => ArrayIndex( FromOne(), Constant( 1 ) ), 42 );
+        Add( "array from 1, below", () => ArrayIndex( FromOne(), Constant( 0 ) ), typeof( IndexOutOfRangeException ) );
+        Add( "array from 1, assign", () => With( FromOne().Type, a => Assign( a, FromOne() ), a => Expression.Add( Assign( ArrayAccess( a, Constant( 2 ) ), Constant( 7 ) ), ArrayAccess( a, Constant( 2 ) ) ) ), 14 );
+        Add( "array from 1, by reference", () => With( FromOne().Type, a => Assign( a, FromOne() ), a => Block( Call( Method( nameof( Set ), typeof( int ) ), ArrayAccess( a, Constant( 1 ) ), Constant( 8 ) ), ArrayIndex( a, Constant( 1 ) ) ) ), 8 );
+        Add( "array from 1, index by reference", () => With( FromOne().Type, a => Assign( a, FromOne() ), a => Block( Call( Method( nameof( Set ), typeof( int ) ), ArrayIndex( a, Constant( 1 ) ), Constant( 8 ) ), ArrayIndex( a, Constant( 1 ) ) ) ), 8 );
+
+        // An invoked expression, which has to be compiled first
+
+        Expression<Func<int, int>> next = x => x + 1;
+
+        Add( "invoke a quoted lambda", () => Invoke( Quote( next ), Constant( 5 ) ), 6 );
+        Add( "invoke a constant lambda", () => Invoke( Constant( next ), Constant( 5 ) ), 6 );
+        Add( "invoke a lambda that a method gives", () => Invoke( Call( Method( nameof( MakeLambda ) ) ), Logs( Constant( 5 ) ) ), 6 );
+
+        // One label in two places, neither of which can see the other
+
+        Add( "a label in two blocks", () =>
+        {
+            var end = Label( typeof( int ), "end" );
+            Expression Part( int value ) => Block( Break( end, Constant( value ) ), Label( end, Constant( 0 ) ) );
+            return Expression.Add( Part( 6 ), Part( 4 ) );
+        }, 10 );
+
+        Add( "a label in two loops", () =>
+        {
+            var end = Label( "end" );
+            var next = Label( "next" );
+            Expression Count( Expression i, int limit ) => Loop( IfThenElse( LessThan( i, Constant( limit ) ), Block( PreIncrementAssign( i ), Continue( next ) ), Break( end ) ), end, next );
+            return With( typeof( int ), i => Block( Count( i, 3 ), Count( i, 5 ) ) );
+        }, 5 );
+
+        Add( "a label in two loops of a loop", () =>
+        {
+            var end = Label( typeof( int ), "end" );
+            var outer = Label( typeof( int ), "outer" );
+            var i = Variable( typeof( int ), "i" );
+            Expression Once( int value ) => Loop( Break( end, Constant( value ) ), end );
+            return Block( [i], Loop( IfThenElse( LessThan( i, Constant( 30 ) ), AddAssign( i, Expression.Add( Once( 3 ), Once( 4 ) ) ), Break( outer, i ) ), outer ) );
+        }, 35 );
+
+        Add( "an invoked lambda with a label, twice", () =>
+        {
+            var end = Label( typeof( int ), "end" );
+            var x = Parameter( typeof( int ), "x" );
+            var early = Lambda<Func<int, int>>( Block( IfThen( GreaterThan( x, Constant( 3 ) ), Return( end, Constant( 100 ) ) ), Label( end, x ) ), x );
+            return Expression.Add( Invoke( early, Constant( 2 ) ), Invoke( early, Constant( 4 ) ) );
+        }, 102 );
+
+        Add( "a label in two cases of a switch", () =>
+        {
+            var end = Label( "end" );
+            Expression Case( int value ) => Block( Block( Goto( end ), Label( end ) ), Constant( value ) );
+            return Switch( Logs( Constant( 2 ) ), Case( 0 ), SwitchCase( Case( 10 ), Constant( 1 ) ), SwitchCase( Case( 20 ), Constant( 2 ) ) );
+        }, 20 );
+
+        // An operator whose method takes its operands by reference
+
+        Add( "convert by reference", () => With( typeof( int ), x => Assign( x, Constant( 5 ) ), x => Block(
+            Logs( Convert( x, typeof( Meters ), Method( nameof( FromRef ) ) ) ), x ) ), 6 );
+        Add( "convert a constant by reference", () => Convert( Constant( 5 ), typeof( Meters ), Method( nameof( FromRef ) ) ), new Meters( 5 ) );
+        Add( "lifted convert by reference", () => Convert( Constant( 5, typeof( int? ) ), typeof( Meters? ), Method( nameof( FromRef ) ) ), new Meters( 5 ) );
+        Add( "lifted convert by reference, null", () => Convert( Null( typeof( int? ) ), typeof( Meters? ), Method( nameof( FromRef ) ) ), null );
+        Add( "unwrapping convert by reference", () => Convert( Constant( 5, typeof( int? ) ), typeof( Meters ), Method( nameof( FromRef ) ) ), new Meters( 5 ) );
+        Add( "negate by reference", () => With( typeof( int ), x => Assign( x, Constant( 5 ) ), x => Expression.Add( Multiply( Negate( x, Method( nameof( NegateRef ) ) ), Constant( 10 ) ), x ) ), -44 );
+        Add( "lifted negate by reference", () => Negate( Constant( 5, typeof( int? ) ), Method( nameof( NegateRef ) ) ), -5 );
+        Add( "add by reference", () => With( typeof( int ), x => Assign( x, Constant( 5 ) ), x => Block( Logs( Expression.Add( x, Constant( 2 ), Method( nameof( AddRef ) ) ) ), x ) ), 6 );
+        Add( "lifted add by reference", () => Expression.Add( Constant( 5, typeof( int? ) ), Constant( 2, typeof( int? ) ), Method( nameof( AddRef ) ) ), 52 );
+
+        // A static property in the place of an indexer
+
+        Add( "static property as an index", () => Block( Assign( MakeIndex( null, typeof( SystemParityTests ).GetProperty( nameof( Shared ) ), [] ), Constant( 6 ) ), MakeIndex( null, typeof( SystemParityTests ).GetProperty( nameof( Shared ) ), [] ) ), 6 );
+
         return cases;
     }
 
@@ -254,10 +374,39 @@ public class SystemParityTests
         ["custom node, waiting value"] = tree => Call( Method( nameof( Combine ) ), new Custom( Constant( 1 ) ), tree, Constant( "z" ) )
     };
 
+    // .NET's compiler takes the address in an array as if every array started at 0, and its interpreter
+    // does not write back what an operator changes through a reference.
+
+    private static readonly HashSet<(string, CompilerType)> DotNetIsWrong =
+    [
+        ("array from 1, by reference", CompilerType.System),
+        ("array from 1, index by reference", CompilerType.System),
+        ("negate by reference", CompilerType.Interpret),
+        ("add by reference", CompilerType.Interpret)
+    ];
+
     public static IEnumerable<object[]> Data() =>
         from name in Cases.Keys
         from compiler in new[] { CompilerType.System, CompilerType.Interpret, CompilerType.Hyperbee }
+        where !DotNetIsWrong.Contains( (name, compiler) )
         select new object[] { name, compiler };
+
+    // .NET's compiler takes this tree in some places and not in others, and its interpreter never does.
+    // The label is in the block around the jump, so there is nothing wrong with it.
+
+    [TestMethod]
+    public void JumpWithAValue_InWhatASwitchTests_ShouldReachItsLabel()
+    {
+        var found = Label( typeof( int ), "found" );
+
+        var lambda = Lambda<Func<string>>(
+            Switch(
+                Block( IfThen( Constant( true ), Return( found, Constant( 2 ) ) ), Label( found, Constant( 1 ) ) ),
+                Constant( "other" ),
+                SwitchCase( Constant( "two" ), Constant( 2 ) ) ) );
+
+        Assert.AreEqual( "two", lambda.Compile( CompilerType.Hyperbee )() );
+    }
 
     [TestMethod]
     [DynamicData( nameof( Data ) )]

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Linq.Expressions;
+using Hyperbee.Expressions.Compiler.Internal;
 using static System.Linq.Expressions.Expression;
 
 namespace Hyperbee.Expressions.Compiler.Lowering;
@@ -49,9 +50,11 @@ internal static class InvocationInliner
 
         if ( parameters.Count == 0 )
         {
-            return lambda.Body.Type == lambda.ReturnType
-                ? lambda.Body
-                : Block( lambda.ReturnType, lambda.Body );
+            var body = new InlinedBody( lambda.Body );
+
+            return body.Type == lambda.ReturnType
+                ? body
+                : Block( lambda.ReturnType, body );
         }
 
         // An argument that reads one of the lambda's own parameters has to be evaluated before
@@ -87,7 +90,7 @@ internal static class InvocationInliner
             expressions[index] = Assign( parameters[index], values[index] );
         }
 
-        expressions[^1] = lambda.Body;
+        expressions[^1] = new InlinedBody( lambda.Body );
 
         return Block( lambda.ReturnType, parameters, expressions );
     }
@@ -109,7 +112,7 @@ internal static class InvocationInliner
         return false;
     }
 
-    private sealed class ParameterReader( ReadOnlyCollection<ParameterExpression> parameters ) : ExpressionVisitor
+    private sealed class ParameterReader( ReadOnlyCollection<ParameterExpression> parameters ) : DeepVisitor
     {
         public bool Found { get; private set; }
 

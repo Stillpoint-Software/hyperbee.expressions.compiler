@@ -117,8 +117,59 @@ public static class PeepholePass
             }
         }
 
+        return RemoveEmptyJumps( ir ) || modified;
+    }
+
+    /// <summary>
+    /// Removes the jumps to what comes next anyway. A conditional one only takes its operands off the
+    /// stack. The .NET runtime can crash on such a jump: it does before a try with a filter and a finally.
+    /// </summary>
+    private static bool RemoveEmptyJumps( IRBuilder ir )
+    {
+        var modified = false;
+
+        // From the end, as a jump can be empty once the one after it is gone
+
+        for ( var i = ir.Instructions.Count - 1; i >= 0; i-- )
+        {
+            var operands = JumpOperands( ir.Instructions[i].Op );
+
+            if ( operands < 0 || !IsNext( ir, i + 1, ir.Instructions[i].Operand ) )
+                continue;
+
+            ir.RemoveAt( i );
+
+            for ( var j = 0; j < operands; j++ )
+                ir.InsertAt( i, new IRInstruction( IROp.Pop ) );
+
+            modified = true;
+        }
+
         return modified;
     }
+
+    private static bool IsNext( IRBuilder ir, int index, int label )
+    {
+        for ( ; index < ir.Instructions.Count && ir.Instructions[index].Op == IROp.Label; index++ )
+        {
+            if ( ir.Instructions[index].Operand == label )
+                return true;
+        }
+
+        return false;
+    }
+
+    // How many values a jump takes off the stack, or -1 for what isn't a jump
+
+    private static int JumpOperands( IROp op ) => op switch
+    {
+        IROp.Branch => 0,
+        IROp.BranchTrue or IROp.BranchFalse => 1,
+        IROp.BranchEqual or IROp.BranchNotEqual or
+        IROp.BranchLessThan or IROp.BranchLessThanUn or IROp.BranchLessEqual or IROp.BranchLessEqualUn or
+        IROp.BranchGreaterThan or IROp.BranchGreaterThanUn or IROp.BranchGreaterEqual or IROp.BranchGreaterEqualUn => 2,
+        _ => -1
+    };
 
     /// <summary>
     /// Returns the fused IROp for a comparison followed by a conditional branch,

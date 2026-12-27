@@ -58,7 +58,7 @@ public static class HyperbeeCompiler
 
             // Share enclosing variables with coroutine bodies through cells, so the bodies
             // stay closed and can be compiled once instead of materialized per call.
-            lambda = CoroutineClosureRewriter.Rewrite( lambda );
+            lambda = CoroutineFinder.Rewrite( lambda );
         }
 
         try
@@ -342,6 +342,9 @@ public static class HyperbeeCompiler
         if ( node == null )
             return false;
 
+        if ( !StackGuard.HasRoom )
+            return ScanOnNewStack( NeedsCaptureScanning, node );
+
         switch ( node )
         {
             case LambdaExpression:
@@ -444,10 +447,17 @@ public static class HyperbeeCompiler
         }
     }
 
+    // Apart from the scans, which would otherwise allocate for the lambda at every node
+
+    private static bool ScanOnNewStack( Func<Expression, bool> scan, Expression node ) => StackGuard.Run( () => scan( node ) );
+
     internal static bool ScanForNonEmbeddableConstants( Expression node )
     {
         if ( node == null )
             return false;
+
+        if ( !StackGuard.HasRoom )
+            return ScanOnNewStack( ScanForNonEmbeddableConstants, node );
 
         if ( node is ConstantExpression constant && constant.Value != null )
         {

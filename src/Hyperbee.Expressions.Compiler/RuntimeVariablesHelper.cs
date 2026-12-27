@@ -56,7 +56,41 @@ public static class RuntimeVariablesHelper
         for ( var index = 0; index < variables.Length; index++ )
             replacements[variables[index]] = Expression.Field( Expression.Constant( boxes[index] ), "Value" );
 
-        return new ExpressionLowerer.CaptureRewriter( replacements ).Visit( quoted )!;
+        return new QuoteRewriter( replacements ).Visit( quoted )!;
+    }
+
+    // In a nested lambda, a variable of the code around it is read through a parameter that holds its
+    // box. The tree gets that box itself. The parameter never changes, so it can be read now, and the
+    // tree then looks the same as it does without the nesting.
+
+    private sealed class QuoteRewriter( Dictionary<ParameterExpression, Expression> replacements )
+        : ExpressionLowerer.CaptureRewriter( replacements )
+    {
+        protected override Expression VisitParameter( ParameterExpression node )
+        {
+            var visited = base.VisitParameter( node );
+            return visited != node && BoxDepth( node ) > 0 ? Read( visited ) : visited;
+        }
+
+        protected override Expression VisitMember( MemberExpression node )
+        {
+            var visited = base.VisitMember( node );
+            return visited != node && BoxDepth( node ) > 0 ? Read( visited ) : visited;
+        }
+
+        private static Expression Read( Expression field ) =>
+            field is MemberExpression { Expression: ConstantExpression { Value: IStrongBox box } }
+                ? Expression.Constant( box.Value, field.Type )
+                : field;
+
+        // How many boxes deep the variable is from here
+
+        private static int BoxDepth( Expression? node ) => node switch
+        {
+            ParameterExpression { Name: { } name } => ExpressionLowerer.ClosureDepth( name ),
+            MemberExpression { Member.Name: "Value" } member => BoxDepth( member.Expression ) - 1,
+            _ => 0
+        };
     }
 
     private sealed class VariableBox( IRuntimeVariables variables, int index ) : IStrongBox
