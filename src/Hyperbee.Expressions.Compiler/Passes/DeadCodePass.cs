@@ -14,7 +14,7 @@ public static class DeadCodePass
     public static bool Run( IRBuilder ir )
     {
         var modified = false;
-        var instructions = ir.Instructions;
+        var instructions = ir.InstructionList;
 
         for ( var i = 0; i < instructions.Count - 1; i++ )
         {

@@ -13,6 +13,8 @@ namespace Hyperbee.Expressions.Compiler.Lowering;
 /// A jump can leave the expressions around it for a label that one of them defines. The same label can
 /// then be defined again somewhere else. Any other jump goes across, to a place that is not around it.
 /// That needs a label defined only once, with no value, and not inside a try or a larger expression.
+///
+/// The lowerer knows most jumps to be valid as it meets them, and only asks for this check for the rest.
 /// </remarks>
 internal sealed class LabelValidator : DeepVisitor
 {

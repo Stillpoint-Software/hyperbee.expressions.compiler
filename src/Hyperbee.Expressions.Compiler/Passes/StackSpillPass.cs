@@ -25,7 +25,7 @@ public static class StackSpillPass
 
     private static void ReplaceStackMarkers( IRBuilder ir )
     {
-        var instructions = ir.Instructions;
+        var instructions = ir.InstructionList;
         var hasMarker = false;
 
         for ( var i = 0; i < instructions.Count && !hasMarker; i++ )
@@ -129,7 +129,7 @@ public static class StackSpillPass
     /// </summary>
     private static void ConvertBranchesToLeaves( IRBuilder ir )
     {
-        var instructions = ir.Instructions;
+        var instructions = ir.InstructionList;
 
         // Fast-exit: if no try blocks exist, there is nothing to convert
         var hasTry = false;
@@ -167,9 +167,9 @@ public static class StackSpillPass
 
         // For each Branch instruction, check if it is inside an exception block
         // and its target is outside that block. If so, convert to Leave.
-        for ( var i = 0; i < ir.Instructions.Count; i++ )
+        for ( var i = 0; i < instructions.Count; i++ )
         {
-            var inst = ir.Instructions[i];
+            var inst = instructions[i];
             if ( inst.Op != IROp.Branch )
                 continue;
 

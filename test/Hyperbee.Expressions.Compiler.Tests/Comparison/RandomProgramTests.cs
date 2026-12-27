@@ -128,7 +128,7 @@ public class RandomProgramTests
                     return Repeat( type, depth );
                 case 9 when _exits.Count > 0:
                     var exit = Any( _exits );
-                    return Condition( Value( typeof( bool ), depth ), Goto( exit, exit.Type == typeof( void ) ? null : Value( exit.Type, depth ), type ), Value( type, depth ) );
+                    return Condition( Value( typeof( bool ), depth ), Goto( exit, JumpValue( exit.Type, depth ), type ), Value( type, depth ) );
                 case 10:
                     return Condition( Value( typeof( bool ), depth ), Throw( New( Any( [typeof( InvalidOperationException ), typeof( OverflowException )] ) ), type ), Value( type, depth ) );
                 case 11:
@@ -302,8 +302,13 @@ public class RandomProgramTests
 
             // The outer block is for .NET's interpreter, which can't run a label directly in a case of a switch
 
-            return Block( Block( type, body, Label( exit, type == typeof( void ) ? null : Value( type, depth ) ) ) );
+            return Block( Block( type, body, Label( exit, JumpValue( type, depth ) ) ) );
         }
+
+        // Where the target is void, a value is only run
+
+        private Expression? JumpValue( Type type, int depth ) =>
+            type != typeof( void ) ? Value( type, depth ) : Chance( 2 ) ? Value( Any( Types ), depth ) : null;
 
         // A loop that ends after a few passes, by its own count
 

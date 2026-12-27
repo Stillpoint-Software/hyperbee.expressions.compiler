@@ -702,7 +702,7 @@ public static class HyperbeeCompiler
         // in a single pass, avoiding O(operands * instructions) scan.
         var operandCount = ir.Operands.Count;
         var loadConstOperands = new HashSet<int>( operandCount );
-        foreach ( var inst in ir.Instructions )
+        foreach ( var inst in ir.InstructionList )
         {
             if ( inst.Op == IROp.LoadConst )
                 loadConstOperands.Add( inst.Operand );

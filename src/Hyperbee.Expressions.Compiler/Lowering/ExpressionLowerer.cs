@@ -35,7 +35,17 @@ public class ExpressionLowerer
 
     private int _argOffset;
     private bool _discardResult;
-    private bool _usesLabels;
+
+    // The labels that something around the expression being lowered defines, innermost last. A null
+    // is where a finally or a filter starts, which no jump can leave.
+
+    private List<LabelTarget?>? _openLabels;
+
+    // True once there is a jump or a label that isn't obviously valid. A jump out to an open label is.
+
+    private bool _hasUnusualJump;
+    private LabelExpression? _blockLabel;
+    private int _visits;
 
     // True while the expression being lowered may have values beneath it on the evaluation
     // stack, such as the left side of an addition while the right side is lowered.
@@ -60,9 +70,21 @@ public class ExpressionLowerer
         Fault
     }
 
-    private void PushRegion( RegionKind kind ) => (_regionStack ??= new( 4 )).Add( kind );
+    private void PushRegion( RegionKind kind )
+    {
+        ( _regionStack ??= new( 4 ) ).Add( kind );
 
-    private void PopRegion() => _regionStack!.RemoveAt( _regionStack.Count - 1 );
+        if ( kind > RegionKind.Catch && _openLabels is { Count: > 0 } )
+            _openLabels.Add( null );
+    }
+
+    private void PopRegion()
+    {
+        if ( _regionStack![^1] > RegionKind.Catch && _openLabels is { Count: > 0 } )
+            CloseLabels( _openLabels.Count - 1 );
+
+        _regionStack.RemoveAt( _regionStack.Count - 1 );
+    }
 
     // `rethrow` is only legal in the body of a catch handler (ECMA-335 III.4.24). Walking
     // out, a catch makes it legal and a finally or fault makes it illegal, because those
@@ -198,7 +220,7 @@ public class ExpressionLowerer
 
         _ir.Emit( IROp.Ret );
 
-        if ( _usesLabels )
+        if ( _hasUnusualJump )
             LabelValidator.Validate( body );
     }
 
@@ -286,7 +308,9 @@ public class ExpressionLowerer
         if ( node == null )
             return;
 
-        if ( !StackGuard.HasRoom )
+        // There is always room for a few more levels, so not each one has to check
+
+        if ( ( ++_visits & 7 ) == 0 && !StackGuard.HasRoom )
         {
             LowerOnNewStack( node );
             return;
@@ -2116,6 +2140,8 @@ public class ExpressionLowerer
             }
         }
 
+        var openLabels = _openLabels?.Count ?? 0;
+
         DefineLabelsOf( node );
 
         // Lower all expressions in the block
@@ -2123,6 +2149,9 @@ public class ExpressionLowerer
         {
             var isLast = i == node.Expressions.Count - 1;
             var expr = node.Expressions[i];
+
+            if ( expr is LabelExpression label )
+                _blockLabel = label;
 
             // Suppress the result value for:
             //   - any non-last Assign (result is immediately discarded)
@@ -2160,6 +2189,7 @@ public class ExpressionLowerer
             _ir.Emit( IROp.Pop );
         }
 
+        CloseLabels( openLabels );
     }
 
     private void LowerAssign( BinaryExpression node )
@@ -2532,7 +2562,6 @@ public class ExpressionLowerer
 
     private int GetOrCreateLabel( LabelTarget target )
     {
-        _usesLabels = true;
         _labelMap ??= new( 4 );
 
         if ( !_labelMap.TryGetValue( target, out var known ) )
@@ -2564,8 +2593,48 @@ public class ExpressionLowerer
         for ( var i = 0; i < block.Expressions.Count; i++ )
         {
             if ( block.Expressions[i] is LabelExpression label )
+            {
                 DefineLabel( label.Target );
+                OpenLabel( label.Target );
+            }
         }
+    }
+
+    // More open labels than this are not worth a search for each jump
+
+    private const int MaxOpenLabels = 32;
+
+    private void OpenLabel( LabelTarget target )
+    {
+        _openLabels ??= new( 4 );
+
+        if ( _openLabels.Count > MaxOpenLabels )
+            _hasUnusualJump = true;
+
+        for ( var i = 0; i < _openLabels.Count && !_hasUnusualJump; i++ )
+            _hasUnusualJump = _openLabels[i] == target;
+
+        _openLabels.Add( target );
+    }
+
+    private void CloseLabels( int count )
+    {
+        if ( _openLabels != null && _openLabels.Count > count )
+            _openLabels.RemoveRange( count, _openLabels.Count - count );
+    }
+
+    private bool IsOpenLabel( LabelTarget target )
+    {
+        if ( _openLabels == null )
+            return false;
+
+        for ( var i = _openLabels.Count - 1; i >= 0 && _openLabels[i] != null; i-- )
+        {
+            if ( _openLabels[i] == target )
+                return true;
+        }
+
+        return false;
     }
 
     private void MarkLabel( LabelTarget target, int label )
@@ -2579,12 +2648,12 @@ public class ExpressionLowerer
     /// </summary>
     private void LowerInlinedBody( Expression body )
     {
-        var (labels, values) = (_labelMap, _labelValueLocalMap);
-        (_labelMap, _labelValueLocalMap) = (null, null);
+        var (labels, values, open) = (_labelMap, _labelValueLocalMap, _openLabels);
+        (_labelMap, _labelValueLocalMap, _openLabels) = (null, null, null);
 
         LowerExpression( body );
 
-        (_labelMap, _labelValueLocalMap) = (labels, values);
+        (_labelMap, _labelValueLocalMap, _openLabels) = (labels, values, open);
     }
 
     private int GetOrCreateLabelValueLocal( LabelTarget target )
@@ -2600,14 +2669,20 @@ public class ExpressionLowerer
 
     private void LowerGoto( GotoExpression node )
     {
+        if ( !_hasUnusualJump && !IsOpenLabel( node.Target ) )
+            _hasUnusualJump = true;
+
         var labelIndex = GetOrCreateLabel( node.Target );
 
-        // If the goto carries a value, store it in the label's value local
-        if ( node.Value != null && node.Target.Type != typeof( void ) )
+        // If the goto carries a value, store it in the label's value local. A void label has no use for it.
+        if ( node.Value != null )
         {
             LowerExpression( node.Value );
-            var valueLocal = GetOrCreateLabelValueLocal( node.Target );
-            _ir.Emit( IROp.StoreLocal, valueLocal );
+
+            if ( node.Target.Type != typeof( void ) )
+                _ir.Emit( IROp.StoreLocal, GetOrCreateLabelValueLocal( node.Target ) );
+            else if ( node.Value.Type != typeof( void ) )
+                _ir.Emit( IROp.Pop );
         }
 
         if ( _stackMayHoldValues )
@@ -2619,6 +2694,13 @@ public class ExpressionLowerer
 
     private void LowerLabel( LabelExpression node )
     {
+        // A block opens the labels directly in it. Any other place for a label is unusual.
+
+        if ( _blockLabel != node )
+            _hasUnusualJump = true;
+
+        _blockLabel = null;
+
         var labelIndex = DefineLabel( node.Target );
 
         if ( node.Target.Type != typeof( void ) )
@@ -2641,15 +2723,16 @@ public class ExpressionLowerer
         }
         else
         {
-            // Void label -- just mark the label
-            MarkLabel( node.Target, labelIndex );
-
-            if ( node.DefaultValue != null && node.DefaultValue.Type != typeof( void ) )
+            // Void label -- the default still runs on the fallthrough path, for what it does
+            if ( node.DefaultValue != null )
             {
-                // Void label but non-void default -- lower and discard
                 LowerExpression( node.DefaultValue );
-                _ir.Emit( IROp.Pop );
+
+                if ( node.DefaultValue.Type != typeof( void ) )
+                    _ir.Emit( IROp.Pop );
             }
+
+            MarkLabel( node.Target, labelIndex );
         }
     }
 
@@ -2657,11 +2740,14 @@ public class ExpressionLowerer
 
     private void LowerLoop( LoopExpression node )
     {
+        var openLabels = _openLabels?.Count ?? 0;
+
         // Allocate labels for continue (top of loop) and break (after loop)
         int continueLabel;
         if ( node.ContinueLabel != null )
         {
             continueLabel = DefineLabel( node.ContinueLabel );
+            OpenLabel( node.ContinueLabel );
         }
         else
         {
@@ -2672,6 +2758,7 @@ public class ExpressionLowerer
         if ( node.BreakLabel != null )
         {
             breakLabel = DefineLabel( node.BreakLabel );
+            OpenLabel( node.BreakLabel );
         }
         else
         {
@@ -2692,6 +2779,8 @@ public class ExpressionLowerer
         {
             _ir.Emit( IROp.Pop );
         }
+
+        CloseLabels( openLabels );
 
         // Branch back to continue label
         _ir.Emit( IROp.Branch, continueLabel );
@@ -2715,6 +2804,8 @@ public class ExpressionLowerer
     private void LowerSwitch( SwitchExpression node )
     {
         var isVoid = node.Type == typeof( void );
+
+        var openLabels = _openLabels?.Count ?? 0;
 
         // One case can jump to a label in another
 
@@ -2829,6 +2920,8 @@ public class ExpressionLowerer
 
             _ir.Emit( IROp.Branch, endLabel );
         }
+
+        CloseLabels( openLabels );
 
         _ir.MarkLabel( endLabel );
         // Non-void: result is on the stack from whichever arm was taken.

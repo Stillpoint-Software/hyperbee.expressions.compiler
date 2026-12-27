@@ -15,11 +15,12 @@ public static class PeepholePass
     public static bool Run( IRBuilder ir )
     {
         var modified = false;
+        var instructions = ir.InstructionList;
 
-        for ( var i = 0; i < ir.Instructions.Count - 1; i++ )
+        for ( var i = 0; i < instructions.Count - 1; i++ )
         {
-            var a = ir.Instructions[i];
-            var b = ir.Instructions[i + 1];
+            var a = instructions[i];
+            var b = instructions[i + 1];
 
             // Pattern 1: StoreLocal X; LoadLocal X -> Dup; StoreLocal X
             // Saves an unnecessary reload from the local variable slot.
@@ -82,7 +83,7 @@ public static class PeepholePass
             }
 
             // Pattern 7: Branch to next instruction -> remove (branch to fallthrough)
-            if ( a.Op == IROp.Branch && i + 1 < ir.Instructions.Count
+            if ( a.Op == IROp.Branch && i + 1 < instructions.Count
                 && b.Op == IROp.Label && b.Operand == a.Operand )
             {
                 ir.RemoveAt( i );
@@ -95,8 +96,8 @@ public static class PeepholePass
             // When an assignment's value is duplicated for "returns a value" semantics
             // but the caller immediately discards it (e.g. block in void context).
             if ( a.Op == IROp.Dup && b.Op == IROp.StoreLocal
-                && i + 2 < ir.Instructions.Count
-                && ir.Instructions[i + 2].Op == IROp.Pop )
+                && i + 2 < instructions.Count
+                && instructions[i + 2].Op == IROp.Pop )
             {
                 ir.RemoveAt( i + 2 ); // remove Pop
                 ir.RemoveAt( i );     // remove Dup (StoreLocal shifts to i)
@@ -127,14 +128,15 @@ public static class PeepholePass
     private static bool RemoveEmptyJumps( IRBuilder ir )
     {
         var modified = false;
+        var instructions = ir.InstructionList;
 
         // From the end, as a jump can be empty once the one after it is gone
 
-        for ( var i = ir.Instructions.Count - 1; i >= 0; i-- )
+        for ( var i = instructions.Count - 1; i >= 0; i-- )
         {
-            var operands = JumpOperands( ir.Instructions[i].Op );
+            var operands = JumpOperands( instructions[i].Op );
 
-            if ( operands < 0 || !IsNext( ir, i + 1, ir.Instructions[i].Operand ) )
+            if ( operands < 0 || !IsNext( instructions, i + 1, instructions[i].Operand ) )
                 continue;
 
             ir.RemoveAt( i );
@@ -148,11 +150,11 @@ public static class PeepholePass
         return modified;
     }
 
-    private static bool IsNext( IRBuilder ir, int index, int label )
+    private static bool IsNext( List<IRInstruction> instructions, int index, int label )
     {
-        for ( ; index < ir.Instructions.Count && ir.Instructions[index].Op == IROp.Label; index++ )
+        for ( ; index < instructions.Count && instructions[index].Op == IROp.Label; index++ )
         {
-            if ( ir.Instructions[index].Operand == label )
+            if ( instructions[index].Operand == label )
                 return true;
         }
 
