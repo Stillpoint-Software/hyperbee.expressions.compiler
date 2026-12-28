@@ -2,6 +2,8 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
+using System.Runtime.Loader;
+using System.Text;
 using Hyperbee.Expressions.Compiler.Tests.TestSupport;
 using static System.Linq.Expressions.Expression;
 
@@ -379,6 +381,47 @@ public class ClosureBindingTests
 
         if ( compiler == "Hyperbee" )
             Assert.AreEqual( "Named", made[^1].Method.Name );
+    }
+
+    [TestMethod]
+    [DataRow( true )]
+    [DataRow( false )]
+    public void ManyClosures_ShouldBind_WithAndWithoutThePrivateField( bool hasField )
+    {
+        // A closure is a copy of a delegate, made through a private field of .NET. A later .NET may not have
+        // the field, so this loads a second compiler that looks for a name that doesn't exist.
+
+        var image = File.ReadAllBytes( typeof( HyperbeeCompiler ).Assembly.Location );
+        var name = Encoding.Unicode.GetBytes( "_target" );
+        var index = image.AsSpan().IndexOf( name );
+
+        Assert.IsTrue( index > 0 );
+        Assert.AreEqual( -1, image.AsSpan( index + 1 ).IndexOf( name ), "The name must be in the compiler once." );
+
+        if ( !hasField )
+            Encoding.Unicode.GetBytes( "_absent" ).CopyTo( image, index );
+
+        var compiler = new AssemblyLoadContext( "Compiler", isCollectible: true ).LoadFromStream( new MemoryStream( image ) );
+        var isSupported = compiler.GetType( "Hyperbee.Expressions.Compiler.Lowering.DelegateCopier", throwOnError: true )!.GetProperty( "IsSupported" )!;
+
+        Assert.AreEqual( hasField, isSupported.GetValue( null ) );
+
+        var compile = compiler.GetType( typeof( HyperbeeCompiler ).FullName!, throwOnError: true )!
+            .GetMethods()
+            .Single( m => m.Name == nameof( HyperbeeCompiler.Compile ) && !m.IsGenericMethod );
+
+        var list = Constant( new List<int> { 1, 2, 3 } );
+        var make = (Func<int, Func<int, int>>) compile.Invoke( null, [Lambda<Func<int, Func<int, int>>>(
+            Lambda<Func<int, int>>( AddAssign( X, Add( Y, Property( list, "Count" ) ) ), Y ), X ), null] )!;
+
+        var made = Enumerable.Range( 0, Many ).Select( make ).ToArray();
+
+        for ( var i = 0; i < Many; i++ )
+        {
+            Assert.AreEqual( made[0].Method, made[i].Method );
+            Assert.AreEqual( i + 13, made[i]( 10 ) );
+            Assert.AreEqual( i + 26, made[i]( 10 ) );
+        }
     }
 
     [TestMethod]
