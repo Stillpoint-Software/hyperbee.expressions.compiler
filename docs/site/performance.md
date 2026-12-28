@@ -106,10 +106,10 @@ Making a thousand closures, and calling one a thousand times.
 
 | A thousand times | System | FEC | **HEC** | vs System |
 |---|---:|---:|---:|---:|
-| Create x1000 | 367.41 us | 26.35 us | **21.08 us** | 17.4x as fast |
-| Create shared pair x1000 | 719.91 us | -- | **45.75 us** | 15.7x as fast |
-| Call the first x1000 | 1.74 us | 2.69 us | **2.10 us** | 21% slower |
-| Call the last x1000 | 1.74 us | 2.74 us | **2.61 us** | 50% slower |
+| Create x1000 | 377.86 us | 27.04 us | **54.56 us** | 6.9x as fast |
+| Create shared pair x1000 | 748.57 us | -- | **116.71 us** | 6.4x as fast |
+| Call the first x1000 | 2.29 us | 3.16 us | **2.54 us** | 11% slower |
+| Call the last x1000 | 2.21 us | 3.18 us | **2.55 us** | 16% slower |
 
 The runtime makes one delegate for each lambda, and each closure is a copy of it with variables of its own.
 So every closure of a lambda has the same `Method`, and is called as fast as the first.
@@ -179,7 +179,7 @@ body reads becomes an ordinary local read, so nothing is boxed and nothing is al
 The System compiler does the same.
 
 A lambda used as a *value*, assigned to a variable or field rather than invoked in place, still has
-to be made each time, in any compiler. HEC makes one 16-17x as fast as SEC. See [Closures](#closures).
+to be made each time, in any compiler. HEC makes one 6-7x as fast as SEC. See [Closures](#closures).
 
 ---
 
