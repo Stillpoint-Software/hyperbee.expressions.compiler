@@ -58,13 +58,14 @@ public static class HyperbeeCompiler
 
             // Share enclosing variables with coroutine bodies through cells, so the bodies
             // stay closed and can be compiled once instead of materialized per call.
-            lambda = CoroutineClosureRewriter.Rewrite( lambda );
+            lambda = CoroutineFinder.Rewrite( lambda );
         }
 
         try
         {
-            // Fast-path: skip capture scanning when no nested lambdas or RuntimeVariables exist (common case)
-            var capturedVariables = NeedsCaptureScanning( lambda.Body )
+            // The pre-scan finds each lambda and RuntimeVariables too, so without them there is nothing
+            // to capture (common case)
+            var capturedVariables = needsConstantsOrAmbient && NeedsCaptureScanning( lambda.Body )
                 ? CaptureScanner.FindCapturedVariables( lambda )
                 : null;
 
@@ -302,6 +303,41 @@ public static class HyperbeeCompiler
         IRValidator.Validate( ir, isVoidReturn ); // Structural validation (DEBUG only, zero cost in Release)
     }
 
+    /// <summary>
+    /// Compiles a lambda that captures variables. Its first parameter is the array that it is bound to,
+    /// which holds the boxes of the variables and then the constants.
+    /// </summary>
+    internal static ClosureTemplate CompileClosure( ParameterExpression[] parameters, Expression body, LambdaExpression lambda, int captureCount )
+    {
+        var capturedVariables = NeedsCaptureScanning( body )
+            ? CaptureScanner.FindCapturedVariables( parameters, body )
+            : null;
+
+        var ir = new IRBuilder();
+        var lowerer = new ExpressionLowerer( ir, capturedVariables, StateMachineCompiler );
+
+        lowerer.Lower( parameters, body, lambda.ReturnType, argOffset: 0 );
+
+        TransformIR( ir, lambda.ReturnType == typeof( void ) );
+
+        BuildConstantsMapping( ir, needsConstantsArray: true, out var constantIndices, out var constants, captureCount );
+
+        var method = new DynamicMethod(
+            lambda.Name ?? DefaultMethodName,
+            lambda.ReturnType,
+            BuildParameterTypes( lambda, hasConstantsArray: true ),
+            typeof( HyperbeeCompiler ),
+            skipVisibility: true );
+
+        ILEmissionPass.Run( ir, method.GetILGenerator(), hasConstantsArray: true, constantIndices );
+
+        return new ClosureTemplate( method, lambda.Type, captureCount, constants! );
+    }
+
+    // What a stack trace and a profiler show for a lambda without a name
+
+    private const string DefaultMethodName = "lambda_method";
+
     private static Delegate EmitDelegate( IRBuilder ir, LambdaExpression lambda, bool needsConstantsArray )
     {
         BuildConstantsMapping( ir, needsConstantsArray, out var constantIndices, out var constantsArray );
@@ -319,7 +355,7 @@ public static class HyperbeeCompiler
         var paramTypes = BuildParameterTypes( lambda, hasConstantsArray: true );
 
         var method = new DynamicMethod(
-            string.Empty,
+            lambda.Name ?? DefaultMethodName,
             lambda.ReturnType,
             paramTypes,
             typeof( HyperbeeCompiler ),
@@ -341,6 +377,9 @@ public static class HyperbeeCompiler
     {
         if ( node == null )
             return false;
+
+        if ( !StackGuard.HasRoom )
+            return ScanOnNewStack( NeedsCaptureScanning, node );
 
         switch ( node )
         {
@@ -444,10 +483,17 @@ public static class HyperbeeCompiler
         }
     }
 
+    // Apart from the scans, which would otherwise allocate for the lambda at every node
+
+    private static bool ScanOnNewStack( Func<Expression, bool> scan, Expression node ) => StackGuard.Run( () => scan( node ) );
+
     internal static bool ScanForNonEmbeddableConstants( Expression node )
     {
         if ( node == null )
             return false;
+
+        if ( !StackGuard.HasRoom )
+            return ScanOnNewStack( ScanForNonEmbeddableConstants, node );
 
         if ( node is ConstantExpression constant && constant.Value != null )
         {
@@ -625,7 +671,10 @@ public static class HyperbeeCompiler
                 // Extension nodes (e.g. AsyncBlockExpression) reduce to code that may
                 // contain non-embeddable constants (e.g. MoveNextDelegate closures).
                 // Conservatively assume they do. A dynamic operation reduces to one: its call site.
-                return node.NodeType is ExpressionType.Extension or ExpressionType.Dynamic;
+                //
+                // RuntimeVariables and any node that is not known here need the capture scan, so
+                // they count as well.
+                return node is not (ConstantExpression or ParameterExpression or DefaultExpression or DebugInfoExpression);
         }
     }
 
@@ -679,7 +728,8 @@ public static class HyperbeeCompiler
         IRBuilder ir,
         bool needsConstantsArray,
         out Dictionary<int, int>? constantIndices,
-        out object[]? constantsArray )
+        out object[]? constantsArray,
+        int firstIndex = 0 )
     {
         if ( !needsConstantsArray )
         {
@@ -692,7 +742,7 @@ public static class HyperbeeCompiler
         // in a single pass, avoiding O(operands * instructions) scan.
         var operandCount = ir.Operands.Count;
         var loadConstOperands = new HashSet<int>( operandCount );
-        foreach ( var inst in ir.Instructions )
+        foreach ( var inst in ir.InstructionList )
         {
             if ( inst.Op == IROp.LoadConst )
                 loadConstOperands.Add( inst.Operand );
@@ -705,7 +755,7 @@ public static class HyperbeeCompiler
         {
             if ( loadConstOperands.Contains( i ) && !IsEmbeddable( ir.Operands[i], ir.GetOperandType( i ) ) )
             {
-                constantIndices[i] = constants.Count;
+                constantIndices[i] = firstIndex + constants.Count;
                 constants.Add( ir.Operands[i] );
             }
         }

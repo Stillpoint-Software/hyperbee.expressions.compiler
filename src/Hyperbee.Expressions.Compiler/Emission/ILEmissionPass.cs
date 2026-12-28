@@ -46,7 +46,7 @@ public static class ILEmissionPass
         }
 
         // Emit instructions
-        var instructions = ir.Instructions;
+        var instructions = ir.InstructionList;
 
         // Pre-scan: identify labels that are exception-block end labels
         // (labels placed immediately after EndTryCatch). ILGenerator auto-emits

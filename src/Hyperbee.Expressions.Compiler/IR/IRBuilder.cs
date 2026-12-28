@@ -26,6 +26,11 @@ public class IRBuilder
     /// <summary>The instruction stream.</summary>
     public IReadOnlyList<IRInstruction> Instructions => _instructions;
 
+    // The same list for the passes. They read each instruction several times, and a read through the
+    // interface is a call.
+
+    internal List<IRInstruction> InstructionList => _instructions;
+
     /// <summary>The operand table (constants, MethodInfo, Type, etc.).</summary>
     public IReadOnlyList<object> Operands => _operands ?? (IReadOnlyList<object>) Array.Empty<object>();
 

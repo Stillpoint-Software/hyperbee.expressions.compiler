@@ -10,10 +10,14 @@ nav_order: 5
 [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) (FEC).
 
 **Run provenance.** Every table on this page comes from `BenchmarkDotNet 0.15.8` on an Intel Core
-i9-9980HK, against `FastExpressionCompiler 6.0.0`, on two runtimes in one run: **.NET 10.0.15** and
-**.NET 11.0.0**. Figures in the tables are the .NET 11 job unless a column says otherwise. Each
-benchmark class carries its own iteration counts, so they are named per section rather than claimed
-once for the page.
+i9-9980HK, on **.NET 11**, against `FastExpressionCompiler 6.0.0`. Each benchmark class has its own
+iteration counts, so they are named per section.
+
+`--` means that the compiler gives a wrong answer for that expression. FEC gives each closure its own copy of a
+variable, so two closures that share one don't see each other's changes.
+
+Before a run, the benchmarks check the answer of every compiler for every expression. They also check
+that a compiler marked `--` still gets it wrong.
 
 Absolute times drift between machines and between runs. Compare ratios within a table rather than
 absolute times across tables. All tiers in a table come from one run.
@@ -22,8 +26,8 @@ absolute times across tables. All tiers in a table come from one run.
 >
 > The `Closure` tier once built `Add( parameter, Constant( capturedValue ) )`, which every compiler
 > folds into the instruction stream. It measured a constant add, not a closure, so the closure path
-> went unmeasured in both the benchmarks and the docs. The tier is now a nested lambda that
-> captures the enclosing parameter.
+> went unmeasured in both the benchmarks and the docs. It then became a lambda that is called in place,
+> which needs no closure either. That tier is now named `Invoked`, and `Closure` returns the lambda.
 >
 > Execution was measured one call at a time, at three iterations. A body like `a + b` runs in less
 > time than the harness spends reaching it, so those tiers reported a couple of nanoseconds with
@@ -37,45 +41,78 @@ absolute times across tables. All tiers in a table come from one run.
 
 20 iterations, 8 warmup. Per `Compile` call.
 
-| Expression | System | FEC | **HEC** | vs System | vs FEC |
-|------------|-------:|----:|--------:|----------:|-------:|
-| Simple | 46.0 us | 2.57 us | **2.97 us** | 15.5x faster | 1.15x |
-| Closure | 46.0 us | 2.79 us | **3.37 us** | 13.7x faster | 1.21x |
-| TryCatch | 49.2 us | 3.53 us | **5.28 us** | 9.3x faster | 1.49x |
-| Complex | 192.2 us | 3.12 us | **4.00 us** | 48.1x faster | 1.28x |
-| Loop | 93.7 us | 4.02 us | **6.14 us** | 15.3x faster | 1.53x |
-| Switch | 81.1 us | 3.17 us | **4.74 us** | 17.1x faster | 1.50x |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| Simple | 42.80 us | 2.55 us | **2.88 us** | 14.9x as fast |
+| Invoked | 44.13 us | 2.50 us | **3.69 us** | 12.0x as fast |
+| Closure | 205.55 us | 7.35 us | **10.09 us** | 20.4x as fast |
+| Shared closure | 317.90 us | -- | **16.76 us** | 19.0x as fast |
+| TryCatch | 48.02 us | 3.14 us | **4.68 us** | 10.3x as fast |
+| Complex | 167.24 us | 2.90 us | **3.61 us** | 46.3x as fast |
+| Loop | 87.07 us | 3.67 us | **5.38 us** | 16.2x as fast |
+| Switch | 73.62 us | 3.06 us | **4.43 us** | 16.6x as fast |
+| Large | 4,552.87 us | 319.00 us | **147.41 us** | 30.9x as fast |
 
-HEC compiles **9.3-48x faster** than the System compiler and within **1.15-1.53x** of FEC.
+HEC compiles **10-46x as fast** as the System compiler.
 
-**FEC compiles faster than HEC on every tier.** There is no tier where HEC wins. An earlier version
-of this page named `Simple` as HEC's one compile-speed win over FEC, measured on FEC 5.4.1, where a
-regression in that release had put FEC at 8.1 us on that tier. FEC 6.0.0 compiles `Simple` in
-2.77 us. That win is gone, and it was never ours.
+**FEC compiles small expressions faster than HEC does.** FEC walks the
+expression tree and emits IL. HEC lowers to an IR, runs three passes over it, and then emits.
 
-The spread against FEC is not fixed overhead: `Simple` is still the closest tier at 1.15x and
-`Loop` the furthest at 1.53x, so the gap tracks how much work the pipeline does rather than a
-constant startup cost. FEC walks the expression tree and emits IL. HEC lowers to an IR, runs three
-passes over it, and then emits, which is what pays for the tighter IL, the coroutine support and
-the patterns FEC declines.
+**HEC compiles the large expression 2.2x as fast as FEC.** It has 200 conditions.
 
-The .NET 10 job shows the same ordering at the same ratios. Both compilers got faster on .NET 11 by
-roughly the same proportion, so nothing in this table is a runtime story.
+### What FEC does not support
+
+To see what FEC 6.0.0 doesn't support, we ran the tests that this project adapted from .NET's own compiler with FEC
+in its place, with its fallback to the System compiler turned off. HEC passes 24,053 and skips 37. With FEC:
+
+| Result | Tests |
+|---|---:|
+| Passed | 11,882 |
+| FEC refused the expression | 418 |
+| FEC made invalid IL, which throws when it is called | 343 |
+| Other failures, such as a wrong answer or a missing exception | 483 |
+
+20 of the 196 test classes also crashed the process, so their other tests have no result. Examples:
+
+- **Refused:** exception filters, and arithmetic on `decimal?`.
+- **Invalid IL:** a collection initializer whose `Add` returns a value, and a rethrow inside a nested `try`.
+- **Wrong answer:** `<` on `uint` and `ulong`, `ConvertChecked` from `ulong` to `long` (no overflow exception), and two
+  closures that change the same variable.
+- **Crash:** `OnesComplement` on `int?`.
 
 ---
 
 ## Memory Allocations (per Compile call)
 
-| Expression | System | FEC | **HEC** | vs System | vs FEC |
-|------------|-------:|----:|--------:|----------:|-------:|
-| Simple | 4,335 B | 911 B | **1,871 B** | 57% fewer | 2.05x |
-| Closure | 5,622 B | 904 B | **2,879 B** | 49% fewer | 3.18x |
-| TryCatch | 5,853 B | 1,526 B | **4,175 B** | 29% fewer | 2.74x |
-| Complex | 4,749 B | 1,398 B | **2,407 B** | 49% fewer | 1.72x |
-| Loop | 6,678 B | 1,118 B | **4,183 B** | 37% fewer | 3.74x |
-| Switch | 6,264 B | 1,311 B | **3,856 B** | 38% fewer | 2.94x |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| Simple | 4,335 B | 912 B | **1,910 B** | 56% less |
+| Invoked | 5,624 B | 903 B | **2,615 B** | 54% less |
+| Closure | 8,703 B | 3,068 B | **9,008 B** | 4% more |
+| Shared closure | 13,167 B | -- | **16,200 B** | 23% more |
+| TryCatch | 5,853 B | 1,526 B | **4,152 B** | 29% less |
+| Complex | 4,749 B | 1,398 B | **2,447 B** | 48% less |
+| Loop | 6,678 B | 1,118 B | **3,942 B** | 41% less |
+| Switch | 6,264 B | 1,311 B | **3,896 B** | 38% less |
+| Large | 149,889 B | 29,838 B | **114,672 B** | 23% less |
 
-HEC allocates **29-57% less** memory than the System compiler, and **1.72-3.74x** more than FEC.
+HEC allocates less than the System compiler, except for an expression that makes closures.
+
+---
+
+## Closures
+
+Making a thousand closures, and calling one a thousand times.
+
+| A thousand times | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| Create x1000 | 377.86 us | 27.04 us | **54.56 us** | 6.9x as fast |
+| Create shared pair x1000 | 748.57 us | -- | **116.71 us** | 6.4x as fast |
+| Call the first x1000 | 2.29 us | 3.16 us | **2.54 us** | 11% slower |
+| Call the last x1000 | 2.21 us | 3.18 us | **2.55 us** | 16% slower |
+
+The runtime makes one delegate for each lambda, and each closure is a copy of it with variables of its own.
+So every closure of a lambda has the same `Method`, and is called as fast as the first.
 
 ---
 
@@ -84,21 +121,16 @@ HEC allocates **29-57% less** memory than the System compiler, and **1.72-3.74x*
 Delegates compiled by HEC, SEC and FEC execute at equivalent speed. Nothing allocates per call.
 20 iterations, 8 warmup, a thousand calls per operation.
 
-| Expression | System | FEC | **HEC** | HEC - SEC | HEC vs FEC |
-|------------|-------:|----:|--------:|----------:|-----------:|
-| Simple | 1.29 ns | 1.72 ns | **1.70 ns** | +0.41 ns | 0.99x |
-| TryCatch | 1.22 ns | 1.65 ns | **1.65 ns** | +0.43 ns | 1.00x |
-| Switch | 2.15 ns | 2.56 ns | **2.52 ns** | +0.37 ns | 0.98x |
+| A thousand calls | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| Simple x1000 | 1.40 us | 1.63 us | **1.86 us** | 33% slower |
+| TryCatch x1000 | 1.17 us | 1.62 us | **1.62 us** | 38% slower |
+| Switch x1000 | 2.22 us | 2.66 us | **2.48 us** | 12% slower |
 
-The difference against SEC is a fixed cost of about **0.4 nanoseconds per call**, and it does not
-grow with the body, so it is a property of reaching the delegate rather than of the code inside it.
-**HEC and FEC are indistinguishable** at 0.98-1.00x: whatever this cost is, both third-party
-compilers pay it and the System compiler does not.
-
-The `HEC - SEC` column is the figure to read. A ratio taken here is sensitive to how much harness
-overhead sits in the denominator. The loop and the delegate dispatch are in all three numbers
-equally, which compresses a ratio on the slow tiers and inflates it on the fast ones. The
-difference itself does not move.
+The difference against SEC is a fraction of a nanosecond per call. It does not grow with the body, so it
+is the cost of reaching the delegate rather than of the code inside it. FEC has the same cost. The
+percentage depends on how much loop and dispatch time is in all three numbers, so read the difference
+in nanoseconds.
 
 Only three tiers are measured here. The `Complex` and `Loop` tiers an earlier version of this page
 listed came from `ExecutionBenchmarks`, which measures one call per operation at ShortRun settings
@@ -147,8 +179,7 @@ body reads becomes an ordinary local read, so nothing is boxed and nothing is al
 The System compiler does the same.
 
 A lambda used as a *value*, assigned to a variable or field rather than invoked in place, still has
-to be materialized per evaluation, in any compiler. That is near parity with SEC on the same
-harness, and not specific to HEC.
+to be made each time, in any compiler. HEC makes one 6-7x as fast as SEC. See [Closures](#closures).
 
 ---
 
@@ -156,16 +187,16 @@ harness, and not specific to HEC.
 
 | Scenario | Recommendation |
 |----------|---------------|
-| `BlockAsync` or `BlockEnumerable` | HEC -- 16-24x faster to run, half the allocation |
-| Hot compilation path (many lambdas compiled at runtime) | HEC -- 9.3-48x faster than SEC |
-| Memory-constrained environment | HEC -- 29-57% fewer allocations than SEC |
+| `BlockAsync` or `BlockEnumerable` | HEC -- the fastest to run, unless the body mostly waits |
+| Hot compilation path (many lambdas compiled at runtime) | HEC -- 10-46x as fast as SEC |
+| Memory-constrained environment | FEC, or HEC for less than SEC without closures |
 | All expression patterns including those FEC doesn't support | HEC |
-| Static method IL emission (`CompileToMethod`) | HEC only |
-| Fastest compilation and fewest allocations, no coroutines needed | FEC |
+| Writing to a `MethodBuilder` (`CompileToMethod`) | HEC. FEC's `CompileFastToIL` declines lambdas inside the expression |
+| Fastest compilation of small expressions, and fewest allocations | FEC |
 | Maximum compatibility, no extra dependency | SEC (`lambda.Compile()`) |
 
-FEC compiles faster than HEC on every tier here and allocates less on every tier. Where HEC wins is
-coroutines and the other patterns FEC does not support.
+FEC compiles small expressions faster than HEC, and always allocates less to compile. HEC wins on large
+expressions, on running coroutines, and on the patterns that FEC does not support.
 
 ---
 
@@ -173,27 +204,28 @@ coroutines and the other patterns FEC does not support.
 
 `BlockAsync` and `BlockEnumerable` are async/await and yield-return expression tree nodes from
 [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions), a separate
-package. The System compiler can run them; FEC cannot.
+package. All three compilers support them. Each compiles the body of the block as well as the lambda
+around it. Earlier versions of this page said that FEC does not support them, which was wrong.
 
 Execution, per call. 20 iterations, 8 warmup.
 
-| Expression | System | **HEC** | vs System |
-|------------|-------:|--------:|----------:|
-| `BlockAsync`, no captures | 561.6 ns / 224 B | **31.0 ns / 168 B** | 18.1x faster |
-| `BlockAsync`, captures an enclosing variable | 510.5 ns / 232 B | **31.0 ns / 120 B** | 16.4x faster |
-| `BlockEnumerable`, no captures | 491.2 ns / 112 B | **20.8 ns / 56 B** | 23.6x faster |
-| `BlockEnumerable`, captures an enclosing variable | 552.7 ns / 192 B | **27.8 ns / 80 B** | 19.9x faster |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| `BlockAsync`, suspends 16 times | 5.27 us | 5.64 us | **5.28 us** | same |
+| `BlockAsync` | 486.4 ns | 34.4 ns | **31.9 ns** | 15.2x as fast |
+| `BlockAsync`, captures | 490.8 ns | 74.8 ns | **35.4 ns** | 13.9x as fast |
+| `BlockEnumerable` | 481.0 ns | 23.1 ns | **20.7 ns** | 23.2x as fast |
+| `BlockEnumerable`, captures | 480.6 ns | 62.7 ns | **24.8 ns** | 19.4x as fast |
 
-**16-24x faster** than the System compiler on .NET 11, and 15-20x on .NET 10.
+A block that doesn't suspend runs **14-23x as fast** as with the System compiler.
 
 A coroutine body is compiled once and embedded as a constant delegate. A body that captures an
 enclosing variable used to be a lambda-as-value that had to be materialized on every call, which
 put it at parity with SEC; the captured variables are now hoisted into cells that the state machine
 carries by field, so such a body is compiled once as well.
 
-A body that actually suspends is dominated by scheduling, not by the state machine.
-`AsyncSuspending x16` runs in **5,057 ns** on .NET 11 against 8,936 ns on .NET 10, a **43%**
-improvement that is the runtime's async machinery and none of it ours.
+A body that actually suspends is dominated by scheduling, not by the state machine, so all three
+compilers take about the same time for it.
 
 ### Where MoveNext lives
 
@@ -203,24 +235,18 @@ resume. HEC can emit into one, so the body becomes the machine's own method:
 
 | MoveNext form | Execution | Cold compile |
 |---------------|----------:|-------------:|
-| `BlockAsync`, emitted into the type | **31.0 ns** | 661.7 us / 64.5 KB |
-| `BlockAsync`, delegate field | 38.1 ns | 683.3 us / 62.1 KB |
-| `BlockEnumerable`, emitted into the type | **20.8 ns** | **402.0 us / 36.8 KB** |
-| `BlockEnumerable`, delegate field | 28.4 ns | 620.9 us / 42.3 KB |
+| `BlockAsync`, emitted into the type | 31.9 ns | 667.41 us / 85,312 B |
+| `BlockAsync`, delegate field | 38.9 ns | 747.75 us / 81,752 B |
+| `BlockEnumerable`, emitted into the type | 20.7 ns | 356.95 us / 43,608 B |
+| `BlockEnumerable`, delegate field | 19.8 ns | 537.47 us / 45,832 B |
 
 Allocation per call is identical either way: the delegate is built once, not per call.
 
-**Emitting into the type is faster on every tier**, by 19% and 27% on .NET 11 and by 11% and 17% on
-.NET 10. An earlier version of this page said the two forms were "close enough on the enumerable
-tiers to trade places between runs", measured at 54 ns emitted against 48 ns as a delegate field.
-That is not what either runtime now shows, in either direction: the enumerable tier is where the
-emitted form wins by the widest margin.
+**Emitting into the type is faster to compile**, by 12% for the async block and 51% for the enumerable
+one. The async block also runs 22% faster. The enumerable one runs at about the same speed either way.
 
-MoveNext is entered once per *suspension*, not once per await, so an async body whose awaits
-complete synchronously enters it exactly once no matter how many awaits it has, and a body that
-does suspend pays scheduling that dwarfs an indirection. That still bounds what this is worth on a
-suspending body: `AsyncSuspending x16` is 5,057 ns emitted against 5,357 ns as a delegate field, a
-6% difference against 19% on the synchronous async tier.
+MoveNext is entered once per *suspension*, not once per await. An async body whose awaits complete
+synchronously enters it once. A body that does suspend pays for scheduling, which hides the difference.
 
 A `DynamicMethod` is created with visibility checks skipped while a `MethodBuilder` is not, so a
 body reaching a non-public member keeps the delegate form. Emitting into the type is an
@@ -232,26 +258,29 @@ optimization and must never narrow what compiles.
 Cold compile, one invocation per iteration, 25 iterations, 5 warmup. A coroutine block caches its
 reduction, so a second compile of the same instance is not a compile.
 
-| Expression | System | **HEC** | vs System |
-|------------|-------:|--------:|----------:|
-| `BlockAsync`, no captures | 1,010 us / 67.1 KB | **662 us / 64.5 KB** | 0.65x / 0.96x |
-| `BlockAsync`, captures | 1,011 us / 66.5 KB | **719 us / 71.8 KB** | 0.71x / 1.08x |
-| `BlockEnumerable`, no captures | 883 us / 44.2 KB | **402 us / 36.8 KB** | 0.46x / 0.83x |
-| `BlockEnumerable`, captures | 933 us / 45.4 KB | **387 us / 43.4 KB** | 0.42x / 0.96x |
-| NestedClosure | 99.7 us / 7.3 KB | **31.1 us / 3.4 KB** | 0.31x / 0.47x |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| `BlockAsync` | 1,062.27 us | 616.87 us | **667.41 us** | 59% faster |
+| `BlockAsync`, captures | 1,092.37 us | 644.04 us | **807.10 us** | 35% faster |
+| `BlockEnumerable` | 765.40 us | 446.14 us | **356.95 us** | 2.1x as fast |
+| `BlockEnumerable`, captures | 817.79 us | 460.27 us | **423.33 us** | 93% faster |
+| NestedClosure | 94.94 us | 19.16 us | **27.37 us** | 3.5x as fast |
 
-Both compilers are dominated here by `TypeBuilder.CreateType()`, which is why these are hundreds of
-microseconds against single digits everywhere else in this document.
+All three compilers are dominated here by `TypeBuilder.CreateType()`, which is why these are hundreds of
+microseconds. The times vary more from run to run than those of the other tables.
 
-`BlockAsync` with a capture is the one tier where HEC allocates more than SEC to compile. That is
-the closure rewriter hoisting the captured variable into a cell, and it buys the 16x execution
-figure above: a few kilobytes once, against an order of magnitude on every call.
+Memory per compile:
 
-**Two no-capture tiers compile more slowly on .NET 11 than on .NET 10**: `BlockEnumerable`
-no-capture at 402.0 us against 314.8 us (+28%) and `BlockAsync` no-capture at 661.7 us against
-595.3 us (+11%). Both gaps are outside the error bars of both jobs. The two capture tiers moved the
-other way. This is `TypeBuilder` work on a new runtime rather than a change in HEC, and it is
-recorded here rather than explained.
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| `BlockAsync` | 84,008 B | 59,928 B | **85,312 B** | 2% more |
+| `BlockAsync`, captures | 84,816 B | 64,744 B | **109,704 B** | 29% more |
+| `BlockEnumerable` | 49,416 B | 35,688 B | **43,608 B** | 12% less |
+| `BlockEnumerable`, captures | 50,736 B | 36,216 B | **47,648 B** | 6% less |
+| NestedClosure | 7,432 B | 1,112 B | **2,672 B** | 64% less |
+
+HEC allocates more than SEC to compile an async block that captures a variable, because it moves the
+variable into a cell. HEC also checks the jumps of the body, so that it refuses the same ones as SEC.
 
 `BlockEnumerable` used to be the outlier, at 2.0x the System compiler's time and 2.1x its
 allocation. Reducing a coroutine block builds a state machine type, and the pipeline reduces a node

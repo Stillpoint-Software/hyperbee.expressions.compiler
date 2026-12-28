@@ -13,7 +13,7 @@ internal static class Reachability
     /// </summary>
     public static bool[] Find( IRBuilder ir )
     {
-        var instructions = ir.Instructions;
+        var instructions = ir.InstructionList;
         var reached = new bool[instructions.Count];
         var labels = new HashSet<int>();
         var tries = new Stack<bool>();

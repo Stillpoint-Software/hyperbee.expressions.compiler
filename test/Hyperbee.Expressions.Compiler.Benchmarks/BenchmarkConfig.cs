@@ -34,15 +34,21 @@ public class BenchmarkConfig
         {
             // Both runtimes in one run: absolute times drift between runs, so a
             // net10-vs-net11 comparison is only meaningful measured side by side.
-            AddJob( job
-                .WithRuntime( CoreRuntime.Core10_0 )
-                .WithId( ".NET 10" ) );
+            //
+            // Set BENCHMARK_NET11_ONLY=1 to halve the time when only the compilers are compared.
+            if ( Environment.GetEnvironmentVariable( "BENCHMARK_NET11_ONLY" ) != "1" )
+            {
+                AddJob( job
+                    .WithRuntime( CoreRuntime.Core10_0 )
+                    .WithId( ".NET 10" ) );
+            }
 
             AddJob( job
                 .WithToolchain( Net11 )
                 .WithId( ".NET 11" ) );
 
             AddExporter( MarkdownExporter.GitHub );
+            AddExporter( new TableExporter() );
             AddValidator( JitOptimizationsValidator.DontFailOnError );
             AddLogger( ConsoleLogger.Default );
 

@@ -23,7 +23,16 @@ public class CompilationBenchmarks
     [Benchmark( Description = "Simple | Hyperbee" )]
     public Delegate Simple_Hyperbee() => HyperbeeCompiler.Compile( BenchmarkExpressions.Simple );
 
-    // --- Tier 2: Closure ---
+    // --- Tier 2: Invoked, Closure, SharedClosure ---
+
+    [Benchmark( Description = "Invoked | System" )]
+    public Delegate Invoked_System() => BenchmarkExpressions.Invoked.Compile();
+
+    [Benchmark( Description = "Invoked | FEC" )]
+    public Delegate Invoked_Fec() => Fec.Compile( BenchmarkExpressions.Invoked );
+
+    [Benchmark( Description = "Invoked | Hyperbee" )]
+    public Delegate Invoked_Hyperbee() => HyperbeeCompiler.Compile( BenchmarkExpressions.Invoked );
 
     [Benchmark( Description = "Closure | System" )]
     public Delegate Closure_System() => BenchmarkExpressions.Closure.Compile();
@@ -33,6 +42,14 @@ public class CompilationBenchmarks
 
     [Benchmark( Description = "Closure | Hyperbee" )]
     public Delegate Closure_Hyperbee() => HyperbeeCompiler.Compile( BenchmarkExpressions.Closure );
+
+    // FEC gives each closure its own copy of the variable. See Support.
+
+    [Benchmark( Description = "SharedClosure | System" )]
+    public Delegate SharedClosure_System() => BenchmarkExpressions.SharedClosure.Compile();
+
+    [Benchmark( Description = "SharedClosure | Hyperbee" )]
+    public Delegate SharedClosure_Hyperbee() => HyperbeeCompiler.Compile( BenchmarkExpressions.SharedClosure );
 
     // --- Tier 3: TryCatch ---
 
@@ -77,4 +94,15 @@ public class CompilationBenchmarks
 
     [Benchmark( Description = "Switch | Hyperbee" )]
     public Delegate Switch_Hyperbee() => HyperbeeCompiler.Compile( BenchmarkExpressions.Switch );
+
+    // --- Tier 7: Large ---
+
+    [Benchmark( Description = "Large | System" )]
+    public Delegate Large_System() => BenchmarkExpressions.Large.Compile();
+
+    [Benchmark( Description = "Large | FEC" )]
+    public Delegate Large_Fec() => Fec.Compile( BenchmarkExpressions.Large );
+
+    [Benchmark( Description = "Large | Hyperbee" )]
+    public Delegate Large_Hyperbee() => HyperbeeCompiler.Compile( BenchmarkExpressions.Large );
 }

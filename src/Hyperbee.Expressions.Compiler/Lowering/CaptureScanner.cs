@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Hyperbee.Expressions.Compiler.Internal;
 using Hyperbee.Expressions.CompilerServices;
 
 namespace Hyperbee.Expressions.Compiler.Lowering;
@@ -49,7 +50,7 @@ public static class CaptureScanner
         return node is ICoroutineBoundary boundary ? boundary.Variables : null;
     }
 
-    private sealed class DeclarationScanner : ExpressionVisitor
+    private sealed class DeclarationScanner : DeepVisitor
     {
         private readonly HashSet<ParameterExpression> _declared = [];
 
@@ -121,7 +122,7 @@ public static class CaptureScanner
         }
     }
 
-    private sealed class ReferenceScanner : ExpressionVisitor
+    private sealed class ReferenceScanner : DeepVisitor
     {
         private readonly HashSet<ParameterExpression> _rootScope;
         private readonly HashSet<ParameterExpression> _captured = [];

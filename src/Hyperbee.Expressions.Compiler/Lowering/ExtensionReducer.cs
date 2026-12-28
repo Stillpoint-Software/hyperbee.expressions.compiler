@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Hyperbee.Expressions.Compiler.Internal;
 using Hyperbee.Expressions.CompilerServices;
 
 namespace Hyperbee.Expressions.Compiler.Lowering;
@@ -18,7 +19,7 @@ namespace Hyperbee.Expressions.Compiler.Lowering;
 /// The tree is reduced once and then both analyzed and lowered, rather than reduced again by
 /// each. A second reduction can declare new variable objects, which the first knows nothing of.
 /// </remarks>
-internal sealed class ExtensionReducer : ExpressionVisitor
+internal sealed class ExtensionReducer : DeepVisitor
 {
     // Stateless, so the shared instances are safe across threads
     private static readonly ExtensionReducer Instance = new( isQuoted: false );

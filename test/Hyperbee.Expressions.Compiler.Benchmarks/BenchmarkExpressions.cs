@@ -12,8 +12,14 @@ internal static class BenchmarkExpressions
     // Tier 1: Simple — binary op, no closures
     public static readonly Expression<Func<int, int, int>> Simple = ( a, b ) => a + b;
 
-    // Tier 2: Closure — a nested lambda that captures an enclosing parameter
-    public static readonly Expression<Func<int, int>> Closure;
+    // Tier 2: Invoked — a nested lambda that is called where it stands, which needs no closure
+    public static readonly Expression<Func<int, int>> Invoked;
+
+    // Tier 2a: Closure — a nested lambda that captures a parameter, and is returned
+    public static readonly Expression<Func<int, Func<int>>> Closure;
+
+    // Tier 2b: SharedClosure — two lambdas that capture the same variable, and one changes it
+    public static readonly Expression<Func<int, Func<int>[]>> SharedClosure;
 
     // Tier 3: TryCatch — exception handling
     public static readonly Expression<Func<int>> TryCatch;
@@ -27,9 +33,12 @@ internal static class BenchmarkExpressions
     // Tier 6: Switch — switch with multiple cases
     public static readonly Expression<Func<int, string>> Switch;
 
+    // Tier 7: Large — a sum of 200 conditions
+    public static readonly Expression<Func<int, int>> Large;
+
     static BenchmarkExpressions()
     {
-        // Closure
+        // Invoked
         //
         // A nested lambda referencing the enclosing parameter. The earlier version of this
         // tier used Expression.Constant( _captured ), which the compilers fold into the
@@ -37,7 +46,34 @@ internal static class BenchmarkExpressions
         // path went unmeasured.
         var p = Expression.Parameter( typeof( int ), "x" );
         var captured = Expression.Lambda<Func<int>>( Expression.Add( p, Expression.Constant( _captured ) ) );
-        Closure = Expression.Lambda<Func<int, int>>( Expression.Invoke( captured ), p );
+        Invoked = Expression.Lambda<Func<int, int>>( Expression.Invoke( captured ), p );
+
+        // Closure
+        //
+        // Invoked used to have this name, but all three compilers can put its body in line, so
+        // it measured no closure either. A lambda that leaves its method has to become one.
+        Closure = Expression.Lambda<Func<int, Func<int>>>( captured, p );
+
+        // SharedClosure
+        SharedClosure = Expression.Lambda<Func<int, Func<int>[]>>(
+            Expression.NewArrayInit(
+                typeof( Func<int> ),
+                Expression.Lambda<Func<int>>( Expression.PreIncrementAssign( p ) ),
+                Expression.Lambda<Func<int>>( p ) ),
+            p );
+
+        // Large
+        Expression large = p;
+
+        for ( var index = 0; index < 200; index++ )
+        {
+            large = Expression.Add( large, Expression.Condition(
+                Expression.LessThan( p, Expression.Constant( index ) ),
+                Expression.Constant( index ),
+                Expression.Multiply( p, Expression.Constant( 2 ) ) ) );
+        }
+
+        Large = Expression.Lambda<Func<int, int>>( large, p );
 
         // TryCatch
         var result = Expression.Variable( typeof( int ), "result" );
