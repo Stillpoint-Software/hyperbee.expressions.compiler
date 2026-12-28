@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <Nullable>enable</Nullable>
@@ -7,14 +7,14 @@
     <Authors>Stillpoint Software, Inc.</Authors>
     <PackageId>Hyperbee.Expressions.Compiler</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
-    <PackageTags>expression-tree;expressions;compiler;il;emit</PackageTags>
+    <PackageTags>expression-tree;expression-trees;expressions;expression-compiler;compiler;linq;lambda;delegate;dynamicmethod;methodbuilder;compiletomethod;il;emit;performance;fastexpressioncompiler</PackageTags>
     <PackageIcon>icon.png</PackageIcon>
     <IsPackable>true</IsPackable>
     <PackageProjectUrl>https://stillpoint-software.github.io/hyperbee.expressions.compiler/</PackageProjectUrl>
-    <PackageLicenseFile>LICENSE</PackageLicenseFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <Copyright>Stillpoint Software, Inc.</Copyright>
     <Title>Hyperbee Expressions Compiler</Title>
-    <Description>High-performance IR-based expression compiler for .NET.</Description>
+    <Description>Fast compiler for .NET expression trees (System.Linq.Expressions). A drop-in replacement for Expression.Compile() that compiles 10-46x as fast in the published benchmarks. Handles catch filters and nullable operators that FastExpressionCompiler 6.0.0 declines. Includes CompileToMethod for emitting expression trees, with nested lambdas and closures, into a MethodBuilder on modern .NET.</Description>
     <RepositoryUrl>https://github.com/Stillpoint-Software/hyperbee.expressions.compiler</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageReleaseNotes>https://github.com/Stillpoint-Software/hyperbee.expressions.compiler/releases/latest</PackageReleaseNotes>
