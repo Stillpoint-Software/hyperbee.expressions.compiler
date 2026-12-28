@@ -191,7 +191,7 @@ to be made each time, in any compiler. HEC makes one 16-17x as fast as SEC. See 
 | Hot compilation path (many lambdas compiled at runtime) | HEC -- 10-46x as fast as SEC |
 | Memory-constrained environment | FEC, or HEC for less than SEC without closures |
 | All expression patterns including those FEC doesn't support | HEC |
-| Static method IL emission (`CompileToMethod`) | HEC only |
+| Writing to a `MethodBuilder` (`CompileToMethod`) | HEC. FEC's `CompileFastToIL` declines lambdas inside the expression |
 | Fastest compilation of small expressions, and fewest allocations | FEC |
 | Maximum compatibility, no extra dependency | SEC (`lambda.Compile()`) |
 

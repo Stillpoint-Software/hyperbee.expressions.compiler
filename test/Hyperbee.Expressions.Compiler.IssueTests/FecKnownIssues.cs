@@ -24,8 +24,8 @@ public class FecKnownIssues
 {
     // --- Pattern 1: TryCatch + Assign (FEC #495 family) ---
     //
-    // FEC produces incorrect IL when the try-body is a simple Assign expression inside TryCatch.
-    // The System compiler handles it correctly.
+    // An earlier FEC made incorrect IL when the try-body is a simple Assign expression inside TryCatch.
+    // FEC 6.0.0 handles it.
 
     [TestMethod]
     public void Pattern1_TryCatch_WithAssign_ReturnsCorrectResult()
@@ -69,8 +69,8 @@ public class FecKnownIssues
 
     // --- Pattern 2: Return label from inside TryCatch (FEC error 1007) ---
     //
-    // FEC does not detect this as unsupported; it emits invalid IL instead of
-    // throwing NotSupportedExpressionException. The System compiler handles it correctly.
+    // An earlier FEC did not detect this as unsupported, and emitted invalid IL instead of
+    // throwing NotSupportedExpressionException. FEC 6.0.0 handles it.
 
     [TestMethod]
     public void Pattern2_ReturnLabelInsideTryCatch_ReturnsCorrectResult()
@@ -113,8 +113,8 @@ public class FecKnownIssues
 
     // --- Pattern 3: Mutable captured variable in nested lambda ---
     //
-    // FEC may fail to share the captured variable correctly across nested lambdas,
-    // resulting in the counter not being incremented as expected.
+    // FEC 6.0.0 handles one lambda that changes the variable. It gives each lambda a copy of its own, so
+    // two lambdas that share a variable still don't see each other's changes.
 
     [TestMethod]
     public void Pattern3_MutableCapturedVariable_InNestedLambda_ReturnsCorrectCount()
@@ -230,11 +230,8 @@ public class FecKnownIssues
 
     // --- Pattern 24: Loop with typed break label (Loop expression returns value) ---
     //
-    // FEC generates invalid IL when a Loop uses a typed break label (non-void Loop return type).
-    // The JIT rejects the IL with InvalidProgramException because FEC does not correctly
-    // handle the value-producing break path.
-    //
-    // No runnable FEC test: JIT rejects on first invocation.
+    // An earlier FEC made invalid IL when a Loop uses a typed break label (non-void Loop return type).
+    // FEC 6.0.0 handles it.
     //
     // Main test: ControlFlowTests.Loop_BreakWithValue_AssignedToVariable — Fast DataRow suppressed.
 
