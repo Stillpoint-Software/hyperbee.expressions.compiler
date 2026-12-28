@@ -49,6 +49,14 @@ public class ExpressionLowerer
 
     private int _depth;
 
+    // .NET compiles the finished method when it first runs, and that overflows the stack on calls that
+    // nest about 1,000 deep. So the value is stored in a local every so many levels, which ends the
+    // expression that .NET sees. This is the level at which that happens next.
+
+    private const int MaxNesting = 128;
+    private int _storeAtDepth = MaxNesting;
+    private Dictionary<Type, int>? _nestedLocals;
+
     // True while the expression being lowered may have values beneath it on the evaluation
     // stack, such as the left side of an addition while the right side is lowered.
 
@@ -316,11 +324,41 @@ public class ExpressionLowerer
 
         if ( ( ++_depth & 7 ) == 0 && !StackGuard.HasRoom )
             LowerOnNewStack( node );
+        else if ( _depth >= _storeAtDepth && LeavesValue( node ) )
+            LowerAndStore( node );
         else
             LowerHere( node );
 
         _depth--;
     }
+
+    private void LowerAndStore( Expression node )
+    {
+        var storeAtDepth = _storeAtDepth;
+        _storeAtDepth = _depth + MaxNesting;
+
+        LowerHere( node );
+
+        _storeAtDepth = storeAtDepth;
+
+        // One for each type is enough, as the value is loaded right away. A method can only have 65,535.
+
+        _nestedLocals ??= new( 1 );
+
+        if ( !_nestedLocals.TryGetValue( node.Type, out var local ) )
+            _nestedLocals[node.Type] = local = _ir.DeclareLocal( node.Type, "$nested" );
+
+        _ir.Emit( IROp.StoreLocal, local );
+        _ir.Emit( IROp.LoadLocal, local );
+    }
+
+    // The kinds that can be a call. The next one that is will do, whatever lies in between.
+
+    private static bool LeavesValue( Expression node ) =>
+        node is MethodCallExpression or MemberExpression or IndexExpression or InvocationExpression or NewExpression
+            or BinaryExpression { NodeType: not ExpressionType.Assign }
+            or UnaryExpression { NodeType: not (ExpressionType.Throw or ExpressionType.Quote) }
+        && node.Type != typeof( void ) && !node.Type.IsByRef;
 
     private void LowerHere( Expression node )
     {
