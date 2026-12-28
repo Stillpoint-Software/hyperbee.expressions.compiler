@@ -26,8 +26,8 @@ internal sealed class TableExporter : ExporterBase
         {
             logger.WriteLine( $"**{job.Key}**" );
             logger.WriteLine();
-            logger.WriteLine( "| Tier | System | FEC | Hyperbee | vs System | vs FEC | System memory | FEC memory | Hyperbee memory |" );
-            logger.WriteLine( "| ---- | -----: | --: | -------: | --------: | -----: | ------------: | ---------: | --------------: |" );
+            logger.WriteLine( "| Tier | System | FEC | Hyperbee | vs System | System memory | FEC memory | Hyperbee memory |" );
+            logger.WriteLine( "| ---- | -----: | --: | -------: | --------: | ------------: | ---------: | --------------: |" );
 
             foreach ( var tier in job.GroupBy( benchmark => Part( benchmark, 0 ) ) )
             {
@@ -35,7 +35,7 @@ internal sealed class TableExporter : ExporterBase
                 var fec = Find( summary, tier, "FEC" );
                 var hyperbee = Find( summary, tier, "Hyperbee" );
 
-                logger.WriteLine( $"| {tier.Key} | {Time( system )} | {Time( fec )} | {Time( hyperbee )} | {Compare( hyperbee, system )} | {Compare( hyperbee, fec )} | {Memory( system )} | {Memory( fec )} | {Memory( hyperbee )} |" );
+                logger.WriteLine( $"| {tier.Key} | {Time( system )} | {Time( fec )} | {Time( hyperbee )} | {Compare( hyperbee, system )} | {Memory( system )} | {Memory( fec )} | {Memory( hyperbee )} |" );
             }
 
             logger.WriteLine();
