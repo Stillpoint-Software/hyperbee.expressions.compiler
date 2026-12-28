@@ -1,6 +1,7 @@
 using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using Hyperbee.Expressions.Compiler.Tests.TestSupport;
 using static System.Linq.Expressions.Expression;
 
@@ -288,7 +289,7 @@ public class ClosureBindingTests
         Assert.AreEqual( -400 - 200, function( -400 ) ); // both calls add 100
     }
 
-    // The compiler makes the first closures of a lambda in another way than the ones after them
+    // The compiler makes the first closure of a lambda in another way than the ones after it
 
     private const int Many = 100;
 
@@ -356,6 +357,79 @@ public class ClosureBindingTests
             Assert.AreEqual( i * 1_000_000 + expected, ( (Func<int>) made[i][1] )() );
         }
     }
+
+    [TestMethod]
+    [DynamicData( nameof( DelegateTypes ) )]
+    public void ManyClosures_ShouldHaveTheSameMethod( Type type, string compiler )
+    {
+        // Code that inspects a delegate must not see how many were made before it
+
+        var parameters = Numbers[..type.GetMethod( "Invoke" )!.GetParameters().Length];
+        var make = Run<Func<int, Delegate>>( compiler, Lambda<Func<int, Delegate>>( Lambda( type, PreIncrementAssign( X ), "Named", parameters ), X ) );
+        var made = Enumerable.Range( 0, Many ).Select( make ).ToArray();
+
+        foreach ( var closure in made )
+        {
+            Assert.AreEqual( made[0].Method, closure.Method );
+            Assert.AreEqual( made[0].Target!.GetType(), closure.Target!.GetType() );
+        }
+
+        Assert.AreEqual( Many, made.Select( closure => closure.Target ).Distinct().Count() );
+        Assert.AreEqual( Many, made.Distinct().Count() );
+
+        if ( compiler == "Hyperbee" )
+            Assert.AreEqual( "Named", made[^1].Method.Name );
+    }
+
+    [TestMethod]
+    [DynamicData( nameof( Compilers ) )]
+    public void ManyClosures_ShouldCombine( string compiler )
+    {
+        var totals = Parameter( typeof( int[] ), "totals" );
+        var make = Run<Func<int[], int, Action>>( compiler, Lambda<Func<int[], int, Action>>(
+            Lambda<Action>( AddAssign( ArrayAccess( totals, Constant( 0 ) ), X ) ), totals, X ) );
+
+        var sum = new int[1];
+        var made = Enumerable.Range( 0, Many ).Select( i => make( sum, i ) ).ToArray();
+        var all = (Action) Delegate.Combine( made )!;
+
+        all();
+        Assert.AreEqual( Many * ( Many - 1 ) / 2, sum[0] );
+
+        all -= made[^1];
+        sum[0] = 0;
+        all!();
+        Assert.AreEqual( ( Many - 1 ) * ( Many - 2 ) / 2, sum[0] );
+    }
+
+    [TestMethod]
+    [DataRow( CompilerType.System )]
+    [DataRow( CompilerType.Hyperbee )]
+    public void Closures_ShouldWork_AfterTheCodeThatMadeThemIsCollected( CompilerType compilerType )
+    {
+        var closures = MakeAndForget( compilerType );
+
+        for ( var pass = 0; pass < 3; pass++ )
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+
+            // Memory that was freed too early would now be used for these
+            MakeAndForget( compilerType );
+
+            for ( var i = 0; i < closures.Length; i++ )
+                Assert.AreEqual( i + pass + 1, closures[i]() );
+        }
+    }
+
+    [MethodImpl( MethodImplOptions.NoInlining )]
+    private static Func<int>[] MakeAndForget( CompilerType compilerType ) =>
+        [.. Enumerable.Range( 0, Many ).Select( i =>
+        {
+            // Keeps only the last closure of each lambda, not the first, which the last is made from
+            var make = Lambda<Func<int, Func<int>>>( Lambda<Func<int>>( PreIncrementAssign( X ) ), X ).Compile( compilerType );
+            return Enumerable.Range( 0, 5 ).Select( _ => make( i ) ).Last();
+        } )];
 
     [TestMethod]
     [DynamicData( nameof( Compilers ) )]

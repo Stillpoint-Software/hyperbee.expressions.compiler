@@ -1,0 +1,78 @@
+using System.Reflection;
+using System.Reflection.Emit;
+
+namespace Hyperbee.Expressions.Compiler.Lowering;
+
+/// <summary>
+/// Copies a delegate and gives the copy another target. The copy has the same method, and is called as
+/// fast as the original.
+/// </summary>
+/// <remarks>
+/// .NET has no public way to do this, so it sets a private field. That is tried out once. Where it doesn't
+/// work, <see cref="IsSupported"/> is false and the runtime has to bind each delegate.
+/// </remarks>
+internal static class DelegateCopier
+{
+    private static readonly Func<Delegate, object, Delegate>? Copier = CreateCopier();
+
+    public static bool IsSupported => Copier != null;
+
+    /// <summary>
+    /// Copies a delegate. The new target must have the type of the old one, because nothing checks it.
+    /// </summary>
+    public static Delegate Copy( Delegate original, object target ) => Copier!( original, target );
+
+    private static Func<Delegate, object, Delegate>? CreateCopier()
+    {
+        try
+        {
+            var target = typeof( Delegate ).GetField( "_target", BindingFlags.NonPublic | BindingFlags.Instance );
+            var clone = typeof( object ).GetMethod( nameof( MemberwiseClone ), BindingFlags.NonPublic | BindingFlags.Instance );
+
+            if ( target?.FieldType != typeof( object ) || clone == null )
+                return null;
+
+            // The first parameter is not used, but a delegate that is bound to an object is faster to call
+
+            var method = new DynamicMethod( "CopyDelegate", typeof( Delegate ), [typeof( object ), typeof( Delegate ), typeof( object )], typeof( DelegateCopier ).Module, skipVisibility: true );
+            var il = method.GetILGenerator();
+
+            il.Emit( OpCodes.Ldarg_1 );
+            il.Emit( OpCodes.Call, clone );
+            il.Emit( OpCodes.Dup );
+            il.Emit( OpCodes.Ldarg_2 );
+            il.Emit( OpCodes.Stfld, target );
+            il.Emit( OpCodes.Ret );
+
+            var copier = (Func<Delegate, object, Delegate>) method.CreateDelegate( typeof( Func<Delegate, object, Delegate> ), new object() );
+
+            return Works( copier ) ? copier : null;
+        }
+        catch ( Exception )
+        {
+            return null;
+        }
+    }
+
+    // Copies a delegate of the kind that a closure is: a dynamic method that is bound to an array
+
+    private static bool Works( Func<Delegate, object, Delegate> copier )
+    {
+        var method = new DynamicMethod( "First", typeof( object ), [typeof( object[] )], typeof( DelegateCopier ).Module, skipVisibility: true );
+        var il = method.GetILGenerator();
+
+        il.Emit( OpCodes.Ldarg_0 );
+        il.Emit( OpCodes.Ldc_I4_0 );
+        il.Emit( OpCodes.Ldelem_Ref );
+        il.Emit( OpCodes.Ret );
+
+        object[] first = ["first"];
+        object[] second = ["second"];
+
+        var original = (Func<object>) method.CreateDelegate( typeof( Func<object> ), first );
+        var copy = (Func<object>) copier( original, second );
+
+        return ReferenceEquals( copy.Target, second ) && ReferenceEquals( copy(), second[0] )
+            && ReferenceEquals( original.Target, first ) && ReferenceEquals( original(), first[0] );
+    }
+}

@@ -8,16 +8,11 @@ namespace Hyperbee.Expressions.Compiler.Lowering;
 /// around it runs.
 /// </summary>
 /// <remarks>
-/// The runtime can bind the method itself, which takes it about as long as 200 calls of a small lambda.
-/// A wrapper is made more than ten times faster, but adds a call to each call. Code that makes a closure
-/// once may call it a million times, and code that makes one in a loop mostly calls each a few times. So
-/// the first closures are bound by the runtime, and the ones after that are wrappers.
+/// The runtime can bind the method itself, but that takes it about as long as 200 calls of a small lambda.
+/// So it makes one delegate, and each closure is a copy of that with variables of its own.
 /// </remarks>
 internal sealed class ClosureTemplate
 {
-    /// <summary>How many closures the runtime binds.</summary>
-    internal const int DirectCount = 32;
-
     /// <summary>The method that calls <see cref="Bind"/>.</summary>
     public static readonly MethodInfo InvokeBind = typeof( Func<object[], Delegate> ).GetMethod( "Invoke" )!;
 
@@ -26,8 +21,7 @@ internal sealed class ClosureTemplate
     private readonly int _captureCount;
     private readonly object[] _constants;
 
-    private int _count;
-    private Func<object[], Delegate>? _wrap;
+    private Delegate? _original;
 
     public ClosureTemplate( DynamicMethod method, Type delegateType, int captureCount, object[] constants )
     {
@@ -56,14 +50,13 @@ internal sealed class ClosureTemplate
         if ( _constants.Length > 0 )
             _constants.CopyTo( environment, _captureCount );
 
-        if ( _wrap is { } wrap )
-            return wrap( environment );
+        if ( !DelegateCopier.IsSupported )
+            return _method.CreateDelegate( _delegateType, environment );
 
-        // Threads can lose a count here, or make the wrapper twice. Either is harmless.
+        // Two threads can both make the original, which is harmless
 
-        if ( ++_count == DirectCount )
-            _wrap = ClosureWrapper.Create( _method, _delegateType );
+        _original ??= _method.CreateDelegate( _delegateType, Array.Empty<object>() );
 
-        return _method.CreateDelegate( _delegateType, environment );
+        return DelegateCopier.Copy( _original, environment );
     }
 }

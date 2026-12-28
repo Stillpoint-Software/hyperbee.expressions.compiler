@@ -111,8 +111,8 @@ Making a thousand closures, and calling one a thousand times.
 | Call the first x1000 | 1.74 us | 2.69 us | **2.10 us** | 21% slower |
 | Call the last x1000 | 1.74 us | 2.74 us | **2.61 us** | 50% slower |
 
-The first 32 closures that a compiled lambda makes are bound to the method itself. Later ones go through
-a small wrapper, which is much faster to make and a little slower to call. "Call the first" and "Call the last" measure the two.
+The runtime makes one delegate for each lambda, and each closure is a copy of it with variables of its own.
+So every closure of a lambda has the same `Method`, and is called as fast as the first.
 
 ---
 
