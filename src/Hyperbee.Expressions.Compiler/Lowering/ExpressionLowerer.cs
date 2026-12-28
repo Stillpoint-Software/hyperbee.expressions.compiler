@@ -3664,16 +3664,17 @@ public class ExpressionLowerer
                 return;
             }
 
-            var (parameters, body) = WithEnvironment( lambda, captures );
+            var closureParameter = Expression.Parameter( ClosureTarget.Type, "$closure" );
+            var (parameters, body) = WithEnvironment( lambda, captures, closureParameter, Expression.Field( closureParameter, ClosureTarget.Locals ) );
 
-            closure = (HyperbeeCompiler.CompileClosure( parameters, body, lambda, captures.Count ), captures);
+            closure = (HyperbeeCompiler.CompileClosure( parameters, body, lambda ), captures);
             ( _closures ??= new( 2 ) )[lambda] = closure;
         }
 
         // The delegate of the template has a public type, so that any method can call it
 
         _ir.EmitLoadConst( closure.Template.Bind );
-        LowerEnvironment( closure.Captures, closure.Template.EnvironmentSize );
+        LowerEnvironment( closure.Captures );
         _ir.Emit( IROp.CallVirt, _ir.AddOperand( ClosureTemplate.InvokeBind ) );
         _ir.Emit( IROp.CastClass, _ir.AddOperand( lambda.Type ) );
     }
@@ -3684,23 +3685,28 @@ public class ExpressionLowerer
     private void LowerNestedMethod( LambdaExpression lambda )
     {
         var captures = FindCaptures( lambda );
-        var (parameters, body) = WithEnvironment( lambda, captures );
+        var environment = Expression.Parameter( typeof( object[] ), "$environment" );
+        var (parameters, body) = WithEnvironment( lambda, captures, environment, environment );
         var method = _nestedMethods!( parameters, body, lambda.ReturnType );
 
-        LowerEnvironment( captures, captures.Count );
+        LowerEnvironment( captures );
 
         _ir.Emit( IROp.LoadFunction, _ir.AddOperand( method ) );
         _ir.Emit( IROp.NewObj, _ir.AddOperand( lambda.Type.GetConstructors()[0] ) );
     }
 
-    // Gives the lambda a first parameter that holds the boxes of its captured variables
+    // Gives the lambda a first parameter, through which it finds an array with the boxes of its captured
+    // variables
 
-    private static (ParameterExpression[] Parameters, Expression Body) WithEnvironment( LambdaExpression lambda, List<ParameterExpression> captures )
+    private static (ParameterExpression[] Parameters, Expression Body) WithEnvironment(
+        LambdaExpression lambda,
+        List<ParameterExpression> captures,
+        ParameterExpression first,
+        Expression environment )
     {
-        var environment = Expression.Parameter( typeof( object[] ), "$environment" );
         var parameters = new ParameterExpression[lambda.Parameters.Count + 1];
 
-        parameters[0] = environment;
+        parameters[0] = first;
 
         for ( var i = 0; i < lambda.Parameters.Count; i++ )
             parameters[i + 1] = lambda.Parameters[i];
@@ -3709,19 +3715,30 @@ public class ExpressionLowerer
 
         if ( captures.Count > 0 )
         {
-            // Unpack each box once, then read the variables through the boxes
+            // Unpack each box once, then read the variables through the boxes. The array is read once too.
 
-            var boxes = new ParameterExpression[captures.Count];
+            var hasLocal = captures.Count > 1 && environment != first;
+            var offset = hasLocal ? 1 : 0;
+
+            var boxes = new ParameterExpression[captures.Count + offset];
             var replacements = new Dictionary<ParameterExpression, Expression>( captures.Count );
-            var expressions = new Expression[captures.Count + 1];
+            var expressions = new Expression[captures.Count + offset + 1];
+
+            if ( hasLocal )
+            {
+                boxes[^1] = Expression.Variable( typeof( object[] ), "$environment" );
+                expressions[0] = Expression.Assign( boxes[^1], environment );
+                environment = boxes[^1];
+            }
 
             for ( var i = 0; i < captures.Count; i++ )
             {
-                boxes[i] = Expression.Variable( StrongBoxType( captures[i].Type ), ClosurePrefix + captures[i].Name );
+                var boxType = StrongBoxType( captures[i].Type );
+                boxes[i] = Expression.Variable( boxType, ClosurePrefix + captures[i].Name );
 
-                var value = Expression.Field( boxes[i], "Value" );
+                var value = Expression.Field( boxes[i], boxType.GetField( "Value" )! );
                 replacements[captures[i]] = value.Type == captures[i].Type ? value : Expression.Convert( value, captures[i].Type );
-                expressions[i] = Expression.Assign( boxes[i],
+                expressions[i + offset] = Expression.Assign( boxes[i],
                     Expression.Convert( Expression.ArrayIndex( environment, Expression.Constant( i ) ), boxes[i].Type ) );
             }
 
@@ -3732,11 +3749,11 @@ public class ExpressionLowerer
         return (parameters, body);
     }
 
-    // Leaves an array with the boxes on the stack. It can have room for more.
+    // Leaves an array with the boxes on the stack
 
-    private void LowerEnvironment( List<ParameterExpression> captures, int size )
+    private void LowerEnvironment( List<ParameterExpression> captures )
     {
-        _ir.EmitLoadConst( size );
+        _ir.EmitLoadConst( captures.Count );
         _ir.Emit( IROp.NewArray, _ir.AddOperand( typeof( object ) ) );
 
         for ( var i = 0; i < captures.Count; i++ )

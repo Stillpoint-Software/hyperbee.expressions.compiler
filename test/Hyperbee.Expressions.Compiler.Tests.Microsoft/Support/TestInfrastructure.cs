@@ -134,8 +134,8 @@ namespace System.Linq.Expressions
 
 #if !NET11_0_OR_GREATER
 
-// .NET 10 has this type, but its reference assembly does not. The tests that read it are about the
-// closures of .NET's own compiler, and don't run against this one.
+// .NET 10 has this type, but its reference assembly does not. The tests that read it
+// are left out there.
 
 namespace System.Runtime.CompilerServices
 {

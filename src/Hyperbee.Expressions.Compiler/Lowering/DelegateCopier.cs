@@ -4,7 +4,7 @@ using System.Reflection.Emit;
 namespace Hyperbee.Expressions.Compiler.Lowering;
 
 /// <summary>
-/// Copies a delegate and gives the copy another target. The copy has the same method, and is called as
+/// Copies a compiled delegate and gives the copy a target of its own. The copy has the same method, and is called as
 /// fast as the original.
 /// </summary>
 /// <remarks>
@@ -13,16 +13,17 @@ namespace Hyperbee.Expressions.Compiler.Lowering;
 /// </remarks>
 internal static class DelegateCopier
 {
-    private static readonly Func<Delegate, object, Delegate>? Copier = CreateCopier();
+    private static readonly Func<Delegate, object[]?, object[], Delegate>? Copier = CreateCopier();
 
     public static bool IsSupported => Copier != null;
 
     /// <summary>
-    /// Copies a delegate. The new target must have the type of the old one, because nothing checks it.
+    /// Copies a delegate. Its target must be a <see cref="ClosureTarget"/>, because nothing checks it, and
+    /// the copy gets a new one.
     /// </summary>
-    public static Delegate Copy( Delegate original, object target ) => Copier!( original, target );
+    public static Delegate Copy( Delegate original, object[]? constants, object[] locals ) => Copier!( original, constants, locals );
 
-    private static Func<Delegate, object, Delegate>? CreateCopier()
+    private static Func<Delegate, object[]?, object[], Delegate>? CreateCopier()
     {
         try
         {
@@ -34,17 +35,19 @@ internal static class DelegateCopier
 
             // The first parameter is not used, but a delegate that is bound to an object is faster to call
 
-            var method = new DynamicMethod( "CopyDelegate", typeof( Delegate ), [typeof( object ), typeof( Delegate ), typeof( object )], typeof( DelegateCopier ).Module, skipVisibility: true );
+            var method = new DynamicMethod( "CopyDelegate", typeof( Delegate ), [typeof( object ), typeof( Delegate ), typeof( object[] ), typeof( object[] )], typeof( DelegateCopier ).Module, skipVisibility: true );
             var il = method.GetILGenerator();
 
             il.Emit( OpCodes.Ldarg_1 );
             il.Emit( OpCodes.Call, clone );
             il.Emit( OpCodes.Dup );
             il.Emit( OpCodes.Ldarg_2 );
+            il.Emit( OpCodes.Ldarg_3 );
+            il.Emit( OpCodes.Newobj, ClosureTarget.Constructor );
             il.Emit( OpCodes.Stfld, target );
             il.Emit( OpCodes.Ret );
 
-            var copier = (Func<Delegate, object, Delegate>) method.CreateDelegate( typeof( Func<Delegate, object, Delegate> ), new object() );
+            var copier = (Func<Delegate, object[]?, object[], Delegate>) method.CreateDelegate( typeof( Func<Delegate, object[]?, object[], Delegate> ), new object() );
 
             return Works( copier ) ? copier : null;
         }
@@ -54,25 +57,27 @@ internal static class DelegateCopier
         }
     }
 
-    // Copies a delegate of the kind that a closure is: a dynamic method that is bound to an array
+    // Copies a delegate of the kind that a closure is: a dynamic method that is bound to a closure
 
-    private static bool Works( Func<Delegate, object, Delegate> copier )
+    private static bool Works( Func<Delegate, object[]?, object[], Delegate> copier )
     {
-        var method = new DynamicMethod( "First", typeof( object ), [typeof( object[] )], typeof( DelegateCopier ).Module, skipVisibility: true );
+        var method = new DynamicMethod( "First", typeof( object ), [ClosureTarget.Type], typeof( DelegateCopier ).Module, skipVisibility: true );
         var il = method.GetILGenerator();
 
         il.Emit( OpCodes.Ldarg_0 );
+        il.Emit( OpCodes.Ldfld, ClosureTarget.Locals );
         il.Emit( OpCodes.Ldc_I4_0 );
         il.Emit( OpCodes.Ldelem_Ref );
         il.Emit( OpCodes.Ret );
 
         object[] first = ["first"];
         object[] second = ["second"];
+        var target = ClosureTarget.Create( null, first );
 
-        var original = (Func<object>) method.CreateDelegate( typeof( Func<object> ), first );
-        var copy = (Func<object>) copier( original, second );
+        var original = (Func<object>) method.CreateDelegate( typeof( Func<object> ), target );
+        var copy = (Func<object>) copier( original, null, second );
 
-        return ReferenceEquals( copy.Target, second ) && ReferenceEquals( copy(), second[0] )
-            && ReferenceEquals( original.Target, first ) && ReferenceEquals( original(), first[0] );
+        return copy.Target?.GetType() == ClosureTarget.Type && ReferenceEquals( copy(), second[0] )
+            && ReferenceEquals( original.Target, target ) && ReferenceEquals( original(), first[0] );
     }
 }

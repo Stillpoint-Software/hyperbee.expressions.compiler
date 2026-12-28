@@ -384,6 +384,147 @@ public class ClosureBindingTests
     }
 
     [TestMethod]
+    [DataRow( CompilerType.System )]
+    [DataRow( CompilerType.Hyperbee )]
+    public void Target_ShouldBeAClosure_WithTheConstants( CompilerType compilerType )
+    {
+        var list = new List<int> { 1, 2, 3 };
+
+        var without = ClosureOf( Lambda<Func<int, int>>( Add( X, Constant( 1 ) ), X ).Compile( compilerType ) );
+        var with = ClosureOf( Lambda<Func<int, int>>( Add( X, Property( Constant( list ), "Count" ) ), X ).Compile( compilerType ) );
+
+        Assert.AreEqual( 0, without.Constants!.Length );
+        Assert.IsNull( without.Locals );
+
+        Assert.AreSame( list, with.Constants!.Single() );
+        Assert.IsNull( with.Locals );
+    }
+
+    [TestMethod]
+    [DataRow( CompilerType.System )]
+    [DataRow( CompilerType.Hyperbee )]
+    public void Target_ShouldBeAClosure_WithTheVariables( CompilerType compilerType )
+    {
+        // Each closure has variables of its own. Code can change them, and the closure sees that.
+
+        var list = new List<int> { 1, 2, 3 };
+
+        var make = Lambda<Func<int, Func<int>>>( Lambda<Func<int>>( AddAssign( X, Property( Constant( list ), "Count" ) ) ), X ).Compile( compilerType );
+        var made = Enumerable.Range( 0, Many ).Select( make ).ToArray();
+        var targets = made.Select( ClosureOf ).ToArray();
+
+        for ( var i = 0; i < Many; i++ )
+        {
+            Assert.AreSame( list, targets[i].Constants!.Single() );
+            Assert.AreSame( targets[0].Constants, targets[i].Constants );
+
+            var variable = targets[i].Locals!.OfType<StrongBox<int>>().Single();
+
+            Assert.AreEqual( i, variable.Value );
+            Assert.AreEqual( i + 3, made[i]() );
+            Assert.AreEqual( i + 3, variable.Value );
+
+            variable.Value = 100;
+            Assert.AreEqual( 103, made[i]() );
+        }
+    }
+
+    [TestMethod]
+    [DataRow( CompilerType.System )]
+    [DataRow( CompilerType.Hyperbee )]
+    public void Target_ShouldHaveNoConstants_WhenAClosureUsesNone( CompilerType compilerType )
+    {
+        var make = Lambda<Func<int, Func<int>>>( Lambda<Func<int>>( PreIncrementAssign( X ) ), X ).Compile( compilerType );
+        var target = ClosureOf( make( 1 ) );
+
+        Assert.IsNull( target.Constants );
+        Assert.AreEqual( 1, target.Locals!.OfType<StrongBox<int>>().Single().Value );
+    }
+
+    public static IEnumerable<object[]> Values =>
+    [
+        [0m], [1m], [-1m], [49.95m], [-0.0m], [1.000m], [decimal.MaxValue], [decimal.MinValue], [0.0000000000000000000000000001m],
+        [DayOfWeek.Friday], [(DayOfWeek) ( -1 )], [ByteEnum.Last], [LongEnum.Last], [LongEnum.First], [ULongEnum.Last], [SByteEnum.First], [UIntEnum.Last]
+    ];
+
+    public enum ByteEnum : byte { Last = byte.MaxValue }
+    public enum SByteEnum : sbyte { First = sbyte.MinValue }
+    public enum UIntEnum : uint { Last = uint.MaxValue }
+    public enum LongEnum : long { First = long.MinValue, Last = long.MaxValue }
+    public enum ULongEnum : ulong { Last = ulong.MaxValue }
+
+    [TestMethod]
+    [DynamicData( nameof( Values ) )]
+    public void Constant_ShouldNotBeInTheClosure_WhenILCanHoldIt( object value )
+    {
+        var nullable = typeof( Nullable<> ).MakeGenericType( value.GetType() );
+
+        foreach ( var compilerType in (CompilerType[]) [CompilerType.System, CompilerType.Hyperbee] )
+        {
+            foreach ( var type in (Type[]) [value.GetType(), nullable] )
+            {
+                var compiled = Lambda<Func<object>>( Convert( Constant( value, type ), typeof( object ) ) ).Compile( compilerType );
+
+                Assert.AreEqual( 0, ClosureOf( compiled ).Constants!.Length );
+                Assert.AreEqual( value.GetType(), compiled().GetType() );
+                Assert.AreEqual( value, compiled() );
+
+                // Equal decimals can have other digits: 1.0 and 1.00
+                Assert.AreEqual( value.ToString(), compiled().ToString() );
+            }
+
+            // Declared as an object it has to stay the same object
+
+            var boxed = Lambda<Func<object>>( Constant( value, typeof( object ) ) ).Compile( compilerType );
+
+            Assert.AreSame( value, ClosureOf( boxed ).Constants!.Single() );
+            Assert.AreSame( value, boxed() );
+        }
+    }
+
+    [TestMethod]
+    [DataRow( 2 )]
+    [DataRow( 9 )]
+    [DataRow( 10 )]
+    [DataRow( 50 )]
+    public void Constant_ShouldBeInTheClosureOnce_WhenItIsUsedAgain( int count )
+    {
+        // Equal is not enough: they have to be the same object. Each is used three times.
+
+        var values = Enumerable.Range( 0, count ).Select( _ => new Always() ).ToArray();
+        var used = Enumerable.Range( 0, count * 3 ).Select( i => values[i % count] ).ToArray();
+
+        foreach ( var compilerType in (CompilerType[]) [CompilerType.System, CompilerType.Hyperbee] )
+        {
+            var compiled = Lambda<Func<object[]>>( NewArrayInit( typeof( object ), used.Select( value => Constant( value ) ) ) ).Compile( compilerType );
+
+            Assert.AreEqual( count, ClosureOf( compiled ).Constants!.Length );
+
+            var result = compiled();
+
+            for ( var i = 0; i < used.Length; i++ )
+                Assert.AreSame( used[i], result[i] );
+        }
+    }
+
+    private sealed class Always
+    {
+        public override bool Equals( object? other ) => other is Always;
+        public override int GetHashCode() => 1;
+    }
+
+    // Through reflection, because the reference assembly of .NET 10 doesn't have the type
+
+    private static (object[]? Constants, object[]? Locals) ClosureOf( Delegate compiled )
+    {
+        var type = compiled.Target!.GetType();
+
+        Assert.AreEqual( "System.Runtime.CompilerServices.Closure", type.FullName );
+
+        return ((object[]?) type.GetField( "Constants" )!.GetValue( compiled.Target ), (object[]?) type.GetField( "Locals" )!.GetValue( compiled.Target ));
+    }
+
+    [TestMethod]
     [DataRow( true )]
     [DataRow( false )]
     public void ManyClosures_ShouldBind_WithAndWithoutThePrivateField( bool hasField )

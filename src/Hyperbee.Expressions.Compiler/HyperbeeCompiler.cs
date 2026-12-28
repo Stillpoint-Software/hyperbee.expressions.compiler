@@ -304,10 +304,10 @@ public static class HyperbeeCompiler
     }
 
     /// <summary>
-    /// Compiles a lambda that captures variables. Its first parameter is the array that it is bound to,
-    /// which holds the boxes of the variables and then the constants.
+    /// Compiles a lambda that captures variables. Its first parameter is the <see cref="ClosureTarget"/> that it
+    /// is bound to, which holds the boxes of the variables and the constants.
     /// </summary>
-    internal static ClosureTemplate CompileClosure( ParameterExpression[] parameters, Expression body, LambdaExpression lambda, int captureCount )
+    internal static ClosureTemplate CompileClosure( ParameterExpression[] parameters, Expression body, LambdaExpression lambda )
     {
         var capturedVariables = NeedsCaptureScanning( body )
             ? CaptureScanner.FindCapturedVariables( parameters, body )
@@ -320,18 +320,18 @@ public static class HyperbeeCompiler
 
         TransformIR( ir, lambda.ReturnType == typeof( void ) );
 
-        BuildConstantsMapping( ir, needsConstantsArray: true, out var constantIndices, out var constants, captureCount );
+        BuildConstantsMapping( ir, needsConstantsArray: true, out var constantIndices, out var constants );
 
         var method = new DynamicMethod(
             lambda.Name ?? DefaultMethodName,
             lambda.ReturnType,
-            BuildParameterTypes( lambda, hasConstantsArray: true ),
+            BuildParameterTypes( lambda ),
             typeof( HyperbeeCompiler ),
             skipVisibility: true );
 
-        ILEmissionPass.Run( ir, method.GetILGenerator(), hasConstantsArray: true, constantIndices );
+        ILEmissionPass.Run( ir, method.GetILGenerator(), hasConstantsArray: true, constantIndices, ClosureTarget.Constants );
 
-        return new ClosureTemplate( method, lambda.Type, captureCount, constants! );
+        return new ClosureTemplate( method, lambda.Type, constants! );
     }
 
     // What a stack trace and a profiler show for a lambda without a name
@@ -342,17 +342,18 @@ public static class HyperbeeCompiler
     {
         BuildConstantsMapping( ir, needsConstantsArray, out var constantIndices, out var constantsArray );
 
-        // The method always takes the constants array as its first parameter, and the
-        // delegate is always closed over it -- even when there are no constants.
+        // The method always takes a Closure with the constants as its first parameter, and
+        // the delegate is always closed over it -- even when there are no constants.
         //
         // Delegate.Invoke passes a target in the first slot. A delegate over a static method
         // with nothing bound has no target to put there, so the runtime inserts a thunk that
         // shifts every argument down one on the way through, at about a nanosecond a call.
         // Binding a leading parameter removes the thunk, which is why the System compiler
         // gives every lambda a Closure parameter whether it needs one or not. An unused
-        // argument slot is cheaper than a thunk on every invocation.
+        // argument slot is cheaper than a thunk on every invocation. It is the same type
+        // here, so that code that inspects the target of a delegate finds what it expects.
 
-        var paramTypes = BuildParameterTypes( lambda, hasConstantsArray: true );
+        var paramTypes = BuildParameterTypes( lambda );
 
         var method = new DynamicMethod(
             lambda.Name ?? DefaultMethodName,
@@ -361,9 +362,9 @@ public static class HyperbeeCompiler
             typeof( HyperbeeCompiler ),
             skipVisibility: true );
 
-        ILEmissionPass.Run( ir, method.GetILGenerator(), needsConstantsArray, constantIndices );
+        ILEmissionPass.Run( ir, method.GetILGenerator(), needsConstantsArray, constantIndices, ClosureTarget.Constants );
 
-        return method.CreateDelegate( lambda.Type, constantsArray ?? [] );
+        return method.CreateDelegate( lambda.Type, ClosureTarget.Create( constantsArray ?? [], null ) );
     }
 
     // --- Private helpers ---
@@ -717,19 +718,18 @@ public static class HyperbeeCompiler
             return false;
 
         return value is int or long or float or double or string or bool
-            or byte or sbyte or short or ushort or char or uint or ulong;
+            or byte or sbyte or short or ushort or char or uint or ulong or decimal or Enum;
     }
 
     /// <summary>
     /// Build the mapping from operand-table indices to constants-array indices
-    /// for non-embeddable constants.
+    /// for non-embeddable constants. An object that is used more than once is stored once.
     /// </summary>
     private static void BuildConstantsMapping(
         IRBuilder ir,
         bool needsConstantsArray,
         out Dictionary<int, int>? constantIndices,
-        out object[]? constantsArray,
-        int firstIndex = 0 )
+        out object[]? constantsArray )
     {
         if ( !needsConstantsArray )
         {
@@ -750,36 +750,80 @@ public static class HyperbeeCompiler
 
         constantIndices = new Dictionary<int, int>( operandCount );
         var constants = new List<object>( operandCount );
+        Dictionary<object, int>? positions = null;
 
         for ( var i = 0; i < ir.Operands.Count; i++ )
         {
             if ( loadConstOperands.Contains( i ) && !IsEmbeddable( ir.Operands[i], ir.GetOperandType( i ) ) )
             {
-                constantIndices[i] = firstIndex + constants.Count;
-                constants.Add( ir.Operands[i] );
+                var constant = ir.Operands[i];
+                var index = PositionOf( constant );
+
+                if ( index < 0 )
+                {
+                    index = constants.Count;
+                    constants.Add( constant );
+                    positions?.Add( constant, index );
+                }
+
+                constantIndices[i] = index;
             }
         }
 
         constantsArray = constants.ToArray();
+        return;
+
+        int PositionOf( object constant )
+        {
+            // Most lambdas have a few constants, for which a dictionary costs more than it saves
+
+            const int maxSearch = 8;
+
+            if ( positions == null && constants.Count > maxSearch )
+            {
+                positions = new Dictionary<object, int>( operandCount, ByReference.Instance );
+
+                for ( var i = 0; i < constants.Count; i++ )
+                    positions.Add( constants[i], i );
+            }
+
+            if ( positions != null )
+                return positions.TryGetValue( constant, out var position ) ? position : -1;
+
+            for ( var i = 0; i < constants.Count; i++ )
+            {
+                if ( ReferenceEquals( constants[i], constant ) )
+                    return i;
+            }
+
+            return -1;
+        }
+    }
+
+    // .NET Standard has no comparer for this
+
+    private sealed class ByReference : IEqualityComparer<object>
+    {
+        public static readonly ByReference Instance = new();
+
+        bool IEqualityComparer<object>.Equals( object? x, object? y ) => ReferenceEquals( x, y );
+
+        int IEqualityComparer<object>.GetHashCode( object value ) => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode( value );
     }
 
     /// <summary>
-    /// Build the parameter types array for the DynamicMethod.
+    /// Build the parameter types array for the DynamicMethod. The first is its closure.
     /// </summary>
-    private static Type[] BuildParameterTypes( LambdaExpression lambda, bool hasConstantsArray )
+    private static Type[] BuildParameterTypes( LambdaExpression lambda )
     {
-        var offset = hasConstantsArray ? 1 : 0;
-        var types = new Type[lambda.Parameters.Count + offset];
+        var types = new Type[lambda.Parameters.Count + 1];
 
-        if ( hasConstantsArray )
-        {
-            types[0] = typeof( object[] );
-        }
+        types[0] = ClosureTarget.Type;
 
         for ( var i = 0; i < lambda.Parameters.Count; i++ )
         {
             var p = lambda.Parameters[i];
-            types[i + offset] = p.IsByRef ? p.Type.MakeByRefType() : p.Type;
+            types[i + 1] = p.IsByRef ? p.Type.MakeByRefType() : p.Type;
         }
 
         return types;

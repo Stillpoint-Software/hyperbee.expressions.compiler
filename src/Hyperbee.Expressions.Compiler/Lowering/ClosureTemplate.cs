@@ -18,17 +18,18 @@ internal sealed class ClosureTemplate
 
     private readonly DynamicMethod _method;
     private readonly Type _delegateType;
-    private readonly int _captureCount;
-    private readonly object[] _constants;
+    private readonly object[]? _constants;
 
     private Delegate? _original;
 
-    public ClosureTemplate( DynamicMethod method, Type delegateType, int captureCount, object[] constants )
+    public ClosureTemplate( DynamicMethod method, Type delegateType, object[] constants )
     {
         _method = method;
         _delegateType = delegateType;
-        _captureCount = captureCount;
-        _constants = constants;
+
+        // .NET's compiler has no array here either, when there are no constants
+
+        _constants = constants.Length > 0 ? constants : null;
 
         Bind = CreateDelegate;
     }
@@ -42,21 +43,17 @@ internal sealed class ClosureTemplate
     /// </remarks>
     public Func<object[], Delegate> Bind { get; }
 
-    /// <summary>The length of the array: the boxes, and then room for the constants.</summary>
-    public int EnvironmentSize => _captureCount + _constants.Length;
-
-    private Delegate CreateDelegate( object[] environment )
+    private Delegate CreateDelegate( object[] variables )
     {
-        if ( _constants.Length > 0 )
-            _constants.CopyTo( environment, _captureCount );
+        // All closures of the lambda share the constants
 
         if ( !DelegateCopier.IsSupported )
-            return _method.CreateDelegate( _delegateType, environment );
+            return _method.CreateDelegate( _delegateType, ClosureTarget.Create( _constants, variables ) );
 
         // Two threads can both make the original, which is harmless
 
-        _original ??= _method.CreateDelegate( _delegateType, Array.Empty<object>() );
+        _original ??= _method.CreateDelegate( _delegateType, ClosureTarget.Create( null, null ) );
 
-        return DelegateCopier.Copy( _original, environment );
+        return DelegateCopier.Copy( _original, _constants, variables );
     }
 }

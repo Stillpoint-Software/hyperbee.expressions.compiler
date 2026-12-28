@@ -12,7 +12,8 @@ public class AcceptedDifferences
 
     private static readonly Dictionary<string, string[]> Differences = new()
     {
-        ["It reads the closure object of .NET's compiler, which this one doesn't have."] =
+#if !NET11_0_OR_GREATER
+        ["It reads a type that the reference assembly of .NET 10 doesn't have. ClosureBindingTests covers it."] =
         [
             "CompilerTests.EmitConstantsToIL_NonNullableValueTypes",
             "CompilerTests.EmitConstantsToIL_NullableValueTypes",
@@ -21,6 +22,7 @@ public class AcceptedDifferences
             "CompilerTests.EmitConstantsToIL_ShareReferences",
             "CompilerTests.EmitConstantsToIL_LiftedToClosure"
         ],
+#endif
         ["It compares the IL that .NET's compiler writes."] =
         [
             "CompilerTests.VerifyIL_Closure1",

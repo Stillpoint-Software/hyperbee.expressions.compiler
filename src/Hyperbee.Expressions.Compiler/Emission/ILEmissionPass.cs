@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Reflection.Emit;
 using Hyperbee.Expressions.Compiler.IR;
@@ -15,14 +16,14 @@ public static class ILEmissionPass
     /// </summary>
     /// <param name="ir">The IR builder containing the instruction stream.</param>
     /// <param name="ilg">The IL generator to emit into.</param>
-    /// <param name="hasConstantsArray">Whether arg 0 is an object[] constants array.</param>
+    /// <param name="hasConstantsArray">Whether arg 0 leads to a constants array.</param>
     /// <param name="constantIndices">
     /// Maps operand-table index to constants-array index for non-embeddable constants.
     /// Only used when <paramref name="hasConstantsArray"/> is true.
     /// </param>
     /// <param name="constantsField">
-    /// When emitting into an instance method, the field holding the constants array. Arg 0
-    /// is <c>this</c> there, so the array is reached through the field rather than directly.
+    /// The field of arg 0 that holds the constants array. Arg 0 is <c>this</c> in an instance
+    /// method, and a <see cref="Lowering.ClosureTarget"/> in a delegate.
     /// </param>
     public static void Run(
         IRBuilder ir,
@@ -70,10 +71,7 @@ public static class ILEmissionPass
         // When the constants array is reached through a field, every constant load repeats
         // `ldarg.0; ldfld`. Hoisting the array into a local once replaces that pair with a
         // single `ldloc` at each use, which is five bytes and one field load cheaper per
-        // load. Only worth it from the second load on.
-        //
-        // A static method is deliberately left alone: there arg 0 *is* the array, so
-        // `ldarg.0` is already a one-byte load and a local would only add a copy.
+        // load. Only worth it from the second load on, or when the load can be in a loop.
         //
         // The store goes in before any IR instruction, so the local is initialized on
         // every path, including inside exception handlers. The extra LocalBuilder is
@@ -90,7 +88,7 @@ public static class ILEmissionPass
                     break;
             }
 
-            if ( arrayLoads > 1 )
+            if ( arrayLoads > 1 || ( arrayLoads == 1 && HasLoop( ir ) ) )
             {
                 constantsLocalIndex = ilg.DeclareLocal( constantsField.FieldType ).LocalIndex;
 
@@ -596,6 +594,30 @@ public static class ILEmissionPass
             ilg.Emit( OpCodes.Starg, (short) index );
     }
 
+    private static readonly ConstructorInfo DecimalConstructor =
+        typeof( decimal ).GetConstructor( [typeof( int ), typeof( int ), typeof( int ), typeof( bool ), typeof( byte )] )!;
+
+    private static bool HasLoop( IRBuilder ir )
+    {
+        if ( ir.Labels.Count == 0 )
+            return false;
+
+        // A loop jumps back, to a label that comes before the jump
+
+        var passed = new bool[ir.Labels.Count];
+
+        foreach ( var inst in ir.InstructionList )
+        {
+            if ( inst.Op == IROp.Label )
+                passed[inst.Operand] = true;
+
+            else if ( inst.Op is >= IROp.Branch and <= IROp.BranchLessEqualUn or IROp.Leave && passed[inst.Operand] )
+                return true;
+        }
+
+        return false;
+    }
+
     private static void EmitLoadConstant(
         ILGenerator ilg,
         object value,
@@ -666,9 +688,20 @@ public static class ILEmissionPass
                 ilg.Emit( OpCodes.Ldc_I8, unchecked((long) ul) );
                 break;
 
-            case decimal:
-                // Decimal is a value type that needs to be loaded from the constants array
-                EmitLoadFromConstantsArray( ilg, operandIndex, declaredType ?? value.GetType(), constantIndices!, constantsField, constantsLocalIndex );
+            case decimal number:
+                var bits = decimal.GetBits( number );
+                EmitLoadInt( ilg, bits[0] );
+                EmitLoadInt( ilg, bits[1] );
+                EmitLoadInt( ilg, bits[2] );
+                EmitLoadInt( ilg, bits[3] < 0 ? 1 : 0 );
+                EmitLoadInt( ilg, (byte) ( bits[3] >> 16 ) );
+                ilg.Emit( OpCodes.Newobj, DecimalConstructor );
+                break;
+
+            case Enum:
+                // In IL, an enum is its number
+                value = Convert.ChangeType( value, Enum.GetUnderlyingType( value.GetType() ), CultureInfo.InvariantCulture );
+                EmitLoadConstant( ilg, value, operandIndex, hasConstantsArray, constantIndices, constantsField, null, constantsLocalIndex );
                 break;
 
             default:
@@ -721,8 +754,7 @@ public static class ILEmissionPass
         var arrayIndex = constantIndices[operandIndex];
 
         // Load the constants array. A hoisted local holds it when there was more than one
-        // load to pay for it. Otherwise arg 0 holds it directly in a static method, and in
-        // an instance method arg 0 is `this` and the array lives in a field.
+        // load to pay for it. Otherwise the array lives in a field of arg 0.
         if ( constantsLocalIndex >= 0 )
         {
             EmitLoadLocal( ilg, constantsLocalIndex );
