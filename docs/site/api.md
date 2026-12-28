@@ -28,9 +28,10 @@ static Delegate Compile( LambdaExpression lambda, CompilerDiagnostics? diagnosti
 Compiles the expression tree and returns a delegate. Throws on unsupported patterns.
 
 ```csharp
-var fn = HyperbeeCompiler.Compile<Func<int, int>>(
-    x => Expression.Add( x, Expression.Constant( 1 ) )
-);
+var x = Expression.Parameter( typeof( int ), "x" );
+var lambda = Expression.Lambda<Func<int, int>>( Expression.Add( x, Expression.Constant( 1 ) ), x );
+
+var fn = HyperbeeCompiler.Compile( lambda );
 Console.WriteLine( fn( 41 ) );  // 42
 ```
 

@@ -7,8 +7,8 @@ nav_order: 1
 # Hyperbee Expression Compiler
 
 `Hyperbee.Expressions.Compiler` is a high-performance, IR-based compiler for .NET expression trees.
-It is a drop-in replacement for `Expression.Compile()` that emits IL directly, bypassing the System
-expression interpreter.
+It is a drop-in replacement for `Expression.Compile()` that compiles 10-46x as fast in the
+[published benchmarks](performance.md).
 
 ---
 
@@ -36,6 +36,7 @@ services.AddSingleton<IExpressionCompiler>( HyperbeeExpressionCompiler.Instance 
 
 | Topic | Description |
 |-------|-------------|
+| [Comparison](comparison.md) | When to use HEC, FastExpressionCompiler or `Expression.Compile()` |
 | [Overview](overview.md) | Architecture, compilation pipeline, optimization passes |
 | [API Reference](api.md) | `HyperbeeCompiler`, `HyperbeeExpressionCompiler`, `CompileToMethod` |
 | [Diagnostics](diagnostics.md) | IR capture, `CompilerDiagnostics`, `IRFormatter` |

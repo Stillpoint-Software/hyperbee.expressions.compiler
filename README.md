@@ -1,29 +1,118 @@
 # Hyperbee Expression Compiler
 
-A high-performance, IR-based expression compiler for .NET. Drop-in replacement for `Expression.Compile()`
-that compiles **10-46x as fast as the System compiler** and supports **all expression tree patterns**.
+`Hyperbee.Expressions.Compiler` (HEC) is a fast compiler for .NET expression trees (`System.Linq.Expressions`).
+It is a drop-in replacement for `Expression.Compile()` that compiles **10-46x as fast** as the System compiler in the
+[benchmarks below](#performance).
 
-## Why Another Expression Compiler?
+It also compiles expression trees that [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) (FEC)
+declines, and emits trees with nested lambdas and closures into a `MethodBuilder` on modern .NET.
 
-`Hyperbee.Expressions.Compiler` (HEC) was built to combine fast, low-allocation compilation with full support for the expression tree patterns handled by the standard expression compiler (SEC).
+```
+dotnet add package Hyperbee.Expressions.Compiler
+```
 
-`FastExpressionCompiler` (FEC) sets a strong performance benchmark. HEC comes close to its compilation speed while covering expression tree and IL patterns that FEC does not support. 
+```csharp
+using System.Linq.Expressions;
+using Hyperbee.Expressions.Compiler;
 
-Compared with SEC, HEC compiles significantly faster, and allocates less memory unless the expression makes closures.
+var a = Expression.Parameter( typeof( int ), "a" );
+var b = Expression.Parameter( typeof( int ), "b" );
+var lambda = Expression.Lambda<Func<int, int, int>>( Expression.Add( a, b ), a, b );
 
-That broader compatibility matters for [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions), whose async/await and yield/return expressions compile with SEC, FEC and HEC. 
+var add = HyperbeeCompiler.Compile( lambda ); // instead of lambda.Compile()
+var sum = add( 1, 2 ); // 3
+```
 
-HEC also provides `CompileToMethod`, allowing expression trees to compile directly into a `MethodBuilder` on modern .NET.
+Targets `net11.0`, `net10.0` and `netstandard2.1`. MIT licensed.
 
-The goal is fast compilation with **correct IL across all expression tree patterns**, including the patterns and compilation targets that `Hyperbee.Expressions` (which adds async/await expressions) needs.
+## When to use it
+
+**Use HEC when:**
+
+- `Expression.Compile()` is a measurable cost, such as in rule engines, mappers, serializers or dynamic queries.
+- FEC declines your expression trees or gives a different result from the System compiler. See [the cases checked](#compared-with-fastexpressioncompiler).
+- You need to emit trees with nested lambdas into a `MethodBuilder`. Modern .NET has no `CompileToMethod` for expression trees, and FEC's
+  `CompileFastToIL` declines nested lambdas.
+- You run `BlockAsync` or `BlockEnumerable`, the async/await and yield-return expression nodes from
+  [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions). All three compilers support them, and HEC's run fastest
+  when the body doesn't suspend.
+
+**Use something else when:**
+
+- **FEC handles your trees and they are small.** FEC compiles small expressions faster than HEC and always allocates less.
+- **You compile a few lambdas once and cache them.** `Expression.Compile()` needs no extra package, and its delegates run a fraction of a nanosecond faster per call.
+- **You target Native AOT.** HEC generates IL at runtime. `Expression.Compile()` can interpret the tree instead.
+
+## Compared with other compilers
+
+|                                      | System (`Compile`) | FEC 6.0.0 (`CompileFast`)          | HEC (`HyperbeeCompiler.Compile`)   |
+| ------------------------------------ | ------------------ | ---------------------------------- | ---------------------------------- |
+| **Compile speed**                    | Baseline           | 14-58x as fast                     | 10-46x as fast                     |
+| **Large expression (200 conditions)** | 4,553 us          | 319 us                             | 147 us                             |
+| **Allocation per compile**           | Highest without closures | Lowest                       | Between the two without closures   |
+| **`BlockAsync` / `BlockEnumerable`** | Supported          | Supported                          | Supported, fastest without suspension |
+| **Emit into a `MethodBuilder`**      | No                 | Without nested lambdas             | Yes, with nested lambdas           |
+
+### Compared with FastExpressionCompiler
+
+When FEC declines a tree, `CompileFast()` falls back to the System compiler by default. The result is correct, without the speedup.
+In the other cases below, no fallback happens.
+
+| Expression                                       | System and HEC            | FEC 6.0.0                       |
+| ------------------------------------------------ | ------------------------- | ------------------------------- |
+| Catch filter                                     | Compiles                  | Declines                        |
+| `Not( bool? )`, `Negate( int? )`                 | Compiles                  | Declines                        |
+| `0u < uint.MaxValue`                             | `true`                    | `false`                         |
+| `NegateChecked( int.MinValue )`                  | Throws `OverflowException` | Returns `int.MinValue`         |
+| `ConvertChecked( uint.MaxValue, typeof( int ) )` | Throws `OverflowException` | Returns `-1`                   |
+| `ListInit` on a `HashSet<int>`                   | Compiles and runs         | Throws `InvalidProgramException` |
+
+These were checked on .NET 10 and .NET 11 on 2026-12-27. The [comparison page](https://stillpoint-software.github.io/hyperbee.expressions.compiler/comparison.html) has the full list and code to reproduce it.
+
+This project also runs tests adapted from .NET's own expression compiler tests. HEC passes 24,053 and skips 37, each with a recorded reason.
+With FEC 6.0.0 and its fallback turned off, 11,882 pass and 1,244 fail. The others have no result, mainly because 20 of the 196 test classes crash the process.
+
+## Usage
+
+### Extension method
+
+```csharp
+var fn = lambda.CompileHyperbee();
+```
+
+### Fallback
+
+```csharp
+// Returns null instead of throwing when compilation fails
+var fn = HyperbeeCompiler.TryCompile( lambda );
+
+// Uses the System compiler when compilation fails
+var fn = HyperbeeCompiler.CompileWithFallback( lambda );
+```
+
+### Compile to MethodBuilder
+
+Emit the expression tree directly into a static `MethodBuilder` on a dynamic type - useful when building
+assemblies with `AssemblyBuilder`/`TypeBuilder`, including a `PersistedAssemblyBuilder` that saves to a file.
+Nested lambdas and async and enumerable blocks are supported. Constants that refer to objects in memory are
+not; use `TryCompileToMethod` for a non-throwing variant.
+
+```csharp
+var ab = AssemblyBuilder.DefineDynamicAssembly( new AssemblyName( "MyAssembly" ), AssemblyBuilderAccess.Run );
+var mb = ab.DefineDynamicModule( "MyModule" );
+var tb = mb.DefineType( "MyType", TypeAttributes.Public | TypeAttributes.Class );
+var method = tb.DefineMethod( "Add", MethodAttributes.Public | MethodAttributes.Static,
+    typeof( int ), [typeof( int ), typeof( int )] );
+
+var a = Expression.Parameter( typeof( int ), "a" );
+var b = Expression.Parameter( typeof( int ), "b" );
+HyperbeeCompiler.CompileToMethod( Expression.Lambda( Expression.Add( a, b ), a, b ), method );
+
+var type = tb.CreateType();
+var result = (int) type.GetMethod( "Add" )!.Invoke( null, [1, 2] )!; // 3
+```
 
 ## Performance
-
-HEC compiles **10-46x as fast as the System compiler** (SEC). FEC compiles small expressions faster, and HEC compiles large ones faster. HEC also compiles the patterns that FEC refuses or gets wrong. See [What FEC does not support](#what-fec-does-not-support).
-
-`BlockAsync` and `BlockEnumerable` are async/await and yield-return expression tree nodes from [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions). All three compilers support them. HEC compiles them faster than SEC, and those that don't suspend run **14-23x as fast**.
-
-A lambda invoked in place (`Expression.Invoke( lambda, args )`) is inlined at the call site, so it needs no second compilation and captures nothing. See [Invoked lambdas](https://stillpoint-software.github.io/hyperbee.expressions.compiler/performance.html#invoked-lambdas).
 
 ### Compilation Benchmarks
 
@@ -53,6 +142,9 @@ variable, so two closures that share one don't see each other's changes.
 - **Closure** returns a lambda that captures a variable.
 - **Large** has 200 conditions.
 
+FEC compiles small expressions faster, and HEC compiles the large one faster. For expressions without closures, HEC
+allocates 23-56% less than System. With closures it allocates 4-23% more. FEC always allocates least.
+
 ### Coroutines
 
 Compiling:
@@ -74,144 +166,7 @@ Running:
 | `BlockEnumerable` | 481.0 ns | 23.1 ns | **20.7 ns** | 23.2x as fast |
 | `BlockEnumerable`, captures | 480.6 ns | 62.7 ns | **24.8 ns** | 19.4x as fast |
 
-### Closures
-
-| A thousand times | System | FEC | **HEC** | vs System |
-|---|---:|---:|---:|---:|
-| Create x1000 | 377.86 us | 27.04 us | **54.56 us** | 6.9x as fast |
-| Create shared pair x1000 | 748.57 us | -- | **116.71 us** | 6.4x as fast |
-| Call the first x1000 | 2.29 us | 3.16 us | **2.54 us** | 11% slower |
-| Call the last x1000 | 2.21 us | 3.18 us | **2.55 us** | 16% slower |
-
-### What FEC does not support
-
-To see what FEC 6.0.0 doesn't support, we ran the tests that this project adapted from .NET's own compiler with FEC
-in its place, with its fallback to the System compiler turned off. HEC passes 24,053 and skips 37. With FEC:
-
-| Result | Tests |
-|---|---:|
-| Passed | 11,882 |
-| FEC refused the expression | 418 |
-| FEC made invalid IL, which throws when it is called | 343 |
-| Other failures, such as a wrong answer or a missing exception | 483 |
-
-20 of the 196 test classes also crashed the process, so their other tests have no result. Examples:
-
-- **Refused:** exception filters, and arithmetic on `decimal?`.
-- **Invalid IL:** a collection initializer whose `Add` returns a value, and a rethrow inside a nested `try`.
-- **Wrong answer:** `<` on `uint` and `ulong`, `ConvertChecked` from `ulong` to `long` (no overflow exception), and two
-  closures that change the same variable.
-- **Crash:** `OnesComplement` on `int?`.
-
-### Allocation Profile
-
-HEC allocates **23-56% less than SEC** to compile an expression without closures. With closures it allocates 4-23% more.
-It allocates 1.8-3.8x as much as FEC. That is the cost of compiling only. None of the three allocates when a compiled
-lambda without closures is called.
-
-For work that compiles once and keeps the delegate, the difference is negligible. For work that compiles small
-expressions again and again (dynamic LINQ providers, rule engines), prefer FEC when its patterns cover your use.
-
-### Execution Benchmarks
-
-All three compilers produce delegates that run at a similar speed. HEC and FEC cost a fraction of a nanosecond more per
-call than SEC. That is the cost of reaching the delegate, not of the code inside it.
-
-A thousand calls per operation. Measuring one call at a time does not work here: a body like `a + b` runs in less time
-than the harness spends reaching it. So 1.86 us is 1.86 ns per call.
-
-| Expression | System | FEC | **HEC** | vs System |
-|---|---:|---:|---:|---:|
-| Simple x1000 | 1.40 us | 1.63 us | **1.86 us** | 33% slower |
-| TryCatch x1000 | 1.17 us | 1.62 us | **1.62 us** | 38% slower |
-| Switch x1000 | 2.22 us | 2.66 us | **2.48 us** | 12% slower |
-
-The difference in nanoseconds is what to read, not the percentage. The percentage depends on how much loop and
-dispatch time is in all three numbers.
-
-This section previously attributed the difference to JIT inlining decisions around `DynamicMethod`
-boundaries. It was not that. Delegates over a static method with nothing bound have no target for
-the slot `Delegate.Invoke` passes one in, so the runtime inserts a thunk that shifts every argument
-down one on the way through. Every compiled delegate is now closed over its constants array, empty
-when there is nothing to read, which is the shape the System compiler uses. See
-[Execution Speed](https://stillpoint-software.github.io/hyperbee.expressions.compiler/performance.html#execution-speed).
-
-### Compiler Comparison
-
-|                        | System (`Expression.Compile`)            | FEC (`CompileFast`)                                       | Hyperbee (`HyperbeeCompiler.Compile`)    |
-| ---------------------- | ---------------------------------------- | --------------------------------------------------------- | ---------------------------------------- |
-| **Speed**              | Baseline (slowest)                       | Fastest for small expressions (14-58x as fast as System)  | Fast (10-46x as fast as System)          |
-| **Allocations**        | Highest                                  | Lowest                                                    | Middle; closures allocate most           |
-| **Correctness**        | Reference (always correct)               | Refuses or miscompiles some patterns                      | All patterns correct                     |
-| **Architecture**       | Heavyweight runtime compilation pipeline | Single-pass IL emission                                   | Multi-pass IR pipeline with optimization |
-| **Coroutines**         | Supported                                | Supported                                                 | Supported; the fastest to run            |
-| **Exception handling** | Full support                             | Supported, some edge cases                                | Full support                             |
-| **Closures**           | Full support                             | Each closure has its own copy of a variable               | Full support                             |
-| **Approach**           | Mature, battle-tested                    | Speed-optimized, pragmatic                                | Correctness + speed balanced             |
-
-**Summary**: Use FEC when its speed advantage matters and your expression patterns are in its comfort zone.
-Use Hyperbee when you need correct compilation across all patterns with near-FEC performance.
-
-## Getting Started
-
-### Installation
-
-```
-dotnet add package Hyperbee.Expressions.Compiler
-```
-
-### Basic Usage
-
-```csharp
-using Hyperbee.Expressions.Compiler;
-
-// Direct compilation - drop-in replacement for Expression.Compile()
-var lambda = Expression.Lambda<Func<int, int, int>>(
-    Expression.Add( a, b ), a, b );
-
-var fn = HyperbeeCompiler.Compile( lambda );
-var result = fn( 1, 2 ); // 3
-```
-
-### Extension Method
-
-```csharp
-using Hyperbee.Expressions.Compiler;
-
-var fn = lambda.CompileHyperbee();
-```
-
-### Safe Compilation
-
-```csharp
-// Returns null instead of throwing on unsupported patterns
-var fn = HyperbeeCompiler.TryCompile( lambda );
-
-// Falls back to System compiler on failure
-var fn = HyperbeeCompiler.CompileWithFallback( lambda );
-```
-
-### Compile to MethodBuilder
-
-Emit the expression tree directly into a static `MethodBuilder` on a dynamic type - useful when building
-assemblies with `AssemblyBuilder`/`TypeBuilder`, including a `PersistedAssemblyBuilder` that saves to a file.
-Nested lambdas and async and enumerable blocks are supported. Constants that refer to objects in memory are
-not; use `TryCompileToMethod` for a non-throwing variant.
-
-```csharp
-var ab = AssemblyBuilder.DefineDynamicAssembly( new AssemblyName( "MyAssembly" ), AssemblyBuilderAccess.Run );
-var mb = ab.DefineDynamicModule( "MyModule" );
-var tb = mb.DefineType( "MyType", TypeAttributes.Public | TypeAttributes.Class );
-var method = tb.DefineMethod( "Add", MethodAttributes.Public | MethodAttributes.Static,
-    typeof( int ), [typeof( int ), typeof( int )] );
-
-var a = Expression.Parameter( typeof( int ), "a" );
-var b = Expression.Parameter( typeof( int ), "b" );
-HyperbeeCompiler.CompileToMethod( Expression.Lambda( Expression.Add( a, b ), a, b ), method );
-
-var type = tb.CreateType();
-var result = (int) type.GetMethod( "Add" )!.Invoke( null, [1, 2] )!; // 3
-```
+See [Performance](https://stillpoint-software.github.io/hyperbee.expressions.compiler/performance.html) for closures, execution speed, allocation tables and method.
 
 ## Architecture
 
@@ -257,21 +212,14 @@ The compiler uses a four-stage pipeline:
                                 Delegate
 ```
 
-### Optimization Passes
+## Documentation
 
-| Pass               | Purpose                                                                              |
-| ------------------ | ------------------------------------------------------------------------------------ |
-| **StackSpillPass** | Ensures stack is empty at exception handling boundaries (CLR requirement)            |
-| **PeepholePass**   | Removes redundant load/store pairs, dead loads, identity box/unbox roundtrips        |
-| **DeadCodePass**   | Eliminates unreachable instructions after unconditional control transfers            |
-| **IRValidator**    | Structural validation - stack depth, label references, exception blocks (DEBUG only) |
-
-## Target frameworks
-
-`net11.0`, `net10.0`, `netstandard2.1`.
-
-`net8.0` and `net9.0` both reached end of support on 2026-11-10 and are no longer
-built directly. `netstandard2.1` takes their place.
+- [Comparison with FEC and the System compiler](https://stillpoint-software.github.io/hyperbee.expressions.compiler/comparison.html)
+- [API reference](https://stillpoint-software.github.io/hyperbee.expressions.compiler/api.html)
+- [Performance](https://stillpoint-software.github.io/hyperbee.expressions.compiler/performance.html)
+- [Architecture](https://stillpoint-software.github.io/hyperbee.expressions.compiler/overview.html)
+- [Diagnostics](https://stillpoint-software.github.io/hyperbee.expressions.compiler/diagnostics.html)
+- [`llms.txt`](https://stillpoint-software.github.io/hyperbee.expressions.compiler/llms.txt), an index of these pages for AI tools
 
 ## Credits
 
