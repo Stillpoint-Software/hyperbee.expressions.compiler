@@ -19,7 +19,7 @@ The goal is fast compilation with **correct IL across all expression tree patter
 
 ## Performance
 
-HEC compiles **10-46x as fast as the System compiler** (SEC). FEC compiles small expressions faster: HEC takes 13-49% longer. HEC compiles the large one 2.2x as fast as FEC.
+HEC compiles **10-46x as fast as the System compiler** (SEC). FEC compiles small expressions faster, and HEC compiles large ones faster. HEC also compiles the patterns that FEC refuses or gets wrong. See [What FEC does not support](#what-fec-does-not-support).
 
 `BlockAsync` and `BlockEnumerable` are async/await and yield-return expression tree nodes from [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions). All three compilers support them. HEC compiles them faster than SEC, and those that don't suspend run **14-23x as fast**.
 
@@ -34,17 +34,17 @@ Intel Core i9-9980HK CPU 2.40GHz, 1 CPU, 16 logical and 8 physical cores
 FastExpressionCompiler 6.0.0
 ```
 
-| Expression | System | FEC | **HEC** | vs System | vs FEC |
-|---|---:|---:|---:|---:|---:|
-| Simple | 42.80 us | 2.55 us | **2.88 us** | 14.9x as fast | 13% slower |
-| Invoked | 44.13 us | 2.50 us | **3.69 us** | 12.0x as fast | 48% slower |
-| Closure | 205.55 us | 7.35 us | **10.09 us** | 20.4x as fast | 37% slower |
-| Shared closure | 317.90 us | -- | **16.76 us** | 19.0x as fast | -- |
-| TryCatch | 48.02 us | 3.14 us | **4.68 us** | 10.3x as fast | 49% slower |
-| Complex | 167.24 us | 2.90 us | **3.61 us** | 46.3x as fast | 24% slower |
-| Loop | 87.07 us | 3.67 us | **5.38 us** | 16.2x as fast | 47% slower |
-| Switch | 73.62 us | 3.06 us | **4.43 us** | 16.6x as fast | 45% slower |
-| Large | 4,552.87 us | 319.00 us | **147.41 us** | 30.9x as fast | 2.2x as fast |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| Simple | 42.80 us | 2.55 us | **2.88 us** | 14.9x as fast |
+| Invoked | 44.13 us | 2.50 us | **3.69 us** | 12.0x as fast |
+| Closure | 205.55 us | 7.35 us | **10.09 us** | 20.4x as fast |
+| Shared closure | 317.90 us | -- | **16.76 us** | 19.0x as fast |
+| TryCatch | 48.02 us | 3.14 us | **4.68 us** | 10.3x as fast |
+| Complex | 167.24 us | 2.90 us | **3.61 us** | 46.3x as fast |
+| Loop | 87.07 us | 3.67 us | **5.38 us** | 16.2x as fast |
+| Switch | 73.62 us | 3.06 us | **4.43 us** | 16.6x as fast |
+| Large | 4,552.87 us | 319.00 us | **147.41 us** | 30.9x as fast |
 
 20 iterations, 8 warmup, one run. `--` means that the compiler gives a wrong answer for that expression. FEC gives each closure its own copy of a
 variable, so two closures that share one don't see each other's changes.
@@ -57,31 +57,51 @@ variable, so two closures that share one don't see each other's changes.
 
 Compiling:
 
-| Expression | System | FEC | **HEC** | vs System | vs FEC |
-|---|---:|---:|---:|---:|---:|
-| `BlockAsync` | 1,062.27 us | 616.87 us | **667.41 us** | 59% faster | 8% slower |
-| `BlockAsync`, captures | 1,092.37 us | 644.04 us | **807.10 us** | 35% faster | 25% slower |
-| `BlockEnumerable` | 765.40 us | 446.14 us | **356.95 us** | 2.1x as fast | 25% faster |
-| `BlockEnumerable`, captures | 817.79 us | 460.27 us | **423.33 us** | 93% faster | 9% faster |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| `BlockAsync` | 1,062.27 us | 616.87 us | **667.41 us** | 59% faster |
+| `BlockAsync`, captures | 1,092.37 us | 644.04 us | **807.10 us** | 35% faster |
+| `BlockEnumerable` | 765.40 us | 446.14 us | **356.95 us** | 2.1x as fast |
+| `BlockEnumerable`, captures | 817.79 us | 460.27 us | **423.33 us** | 93% faster |
 
 Running:
 
-| Expression | System | FEC | **HEC** | vs System | vs FEC |
-|---|---:|---:|---:|---:|---:|
-| `BlockAsync`, suspends 16 times | 5.27 us | 5.64 us | **5.28 us** | same | 7% faster |
-| `BlockAsync` | 486.4 ns | 34.4 ns | **31.9 ns** | 15.2x as fast | 8% faster |
-| `BlockAsync`, captures | 490.8 ns | 74.8 ns | **35.4 ns** | 13.9x as fast | 2.1x as fast |
-| `BlockEnumerable` | 481.0 ns | 23.1 ns | **20.7 ns** | 23.2x as fast | 12% faster |
-| `BlockEnumerable`, captures | 480.6 ns | 62.7 ns | **24.8 ns** | 19.4x as fast | 2.5x as fast |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| `BlockAsync`, suspends 16 times | 5.27 us | 5.64 us | **5.28 us** | same |
+| `BlockAsync` | 486.4 ns | 34.4 ns | **31.9 ns** | 15.2x as fast |
+| `BlockAsync`, captures | 490.8 ns | 74.8 ns | **35.4 ns** | 13.9x as fast |
+| `BlockEnumerable` | 481.0 ns | 23.1 ns | **20.7 ns** | 23.2x as fast |
+| `BlockEnumerable`, captures | 480.6 ns | 62.7 ns | **24.8 ns** | 19.4x as fast |
 
 ### Closures
 
-| A thousand times | System | FEC | **HEC** | vs System | vs FEC |
-|---|---:|---:|---:|---:|---:|
-| Create x1000 | 367.41 us | 26.35 us | **21.08 us** | 17.4x as fast | 25% faster |
-| Create shared pair x1000 | 719.91 us | -- | **45.75 us** | 15.7x as fast | -- |
-| Call the first x1000 | 1.74 us | 2.69 us | **2.10 us** | 21% slower | 28% faster |
-| Call the last x1000 | 1.74 us | 2.74 us | **2.61 us** | 50% slower | 5% faster |
+| A thousand times | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| Create x1000 | 367.41 us | 26.35 us | **21.08 us** | 17.4x as fast |
+| Create shared pair x1000 | 719.91 us | -- | **45.75 us** | 15.7x as fast |
+| Call the first x1000 | 1.74 us | 2.69 us | **2.10 us** | 21% slower |
+| Call the last x1000 | 1.74 us | 2.74 us | **2.61 us** | 50% slower |
+
+### What FEC does not support
+
+To see what FEC 6.0.0 doesn't support, we ran the tests that this project adapted from .NET's own compiler with FEC
+in its place, with its fallback to the System compiler turned off. HEC passes 24,053 and skips 37. With FEC:
+
+| Result | Tests |
+|---|---:|
+| Passed | 11,882 |
+| FEC refused the expression | 418 |
+| FEC made invalid IL, which throws when it is called | 343 |
+| Other failures, such as a wrong answer or a missing exception | 483 |
+
+20 of the 196 test classes also crashed the process, so their other tests have no result. Examples:
+
+- **Refused:** exception filters, and arithmetic on `decimal?`.
+- **Invalid IL:** a collection initializer whose `Add` returns a value, and a rethrow inside a nested `try`.
+- **Wrong answer:** `<` on `uint` and `ulong`, `ConvertChecked` from `ulong` to `long` (no overflow exception), and two
+  closures that change the same variable.
+- **Crash:** `OnesComplement` on `int?`.
 
 ### Allocation Profile
 
@@ -100,11 +120,11 @@ call than SEC. That is the cost of reaching the delegate, not of the code inside
 A thousand calls per operation. Measuring one call at a time does not work here: a body like `a + b` runs in less time
 than the harness spends reaching it. So 1.86 us is 1.86 ns per call.
 
-| Expression | System | FEC | **HEC** | vs System | vs FEC |
-|---|---:|---:|---:|---:|---:|
-| Simple x1000 | 1.40 us | 1.63 us | **1.86 us** | 33% slower | 14% slower |
-| TryCatch x1000 | 1.17 us | 1.62 us | **1.62 us** | 38% slower | same |
-| Switch x1000 | 2.22 us | 2.66 us | **2.48 us** | 12% slower | 7% faster |
+| Expression | System | FEC | **HEC** | vs System |
+|---|---:|---:|---:|---:|
+| Simple x1000 | 1.40 us | 1.63 us | **1.86 us** | 33% slower |
+| TryCatch x1000 | 1.17 us | 1.62 us | **1.62 us** | 38% slower |
+| Switch x1000 | 2.22 us | 2.66 us | **2.48 us** | 12% slower |
 
 The difference in nanoseconds is what to read, not the percentage. The percentage depends on how much loop and
 dispatch time is in all three numbers.
@@ -122,7 +142,7 @@ when there is nothing to read, which is the shape the System compiler uses. See
 | ---------------------- | ---------------------------------------- | --------------------------------------------------------- | ---------------------------------------- |
 | **Speed**              | Baseline (slowest)                       | Fastest for small expressions (14-58x as fast as System)  | Fast (10-46x as fast as System)          |
 | **Allocations**        | Highest                                  | Lowest                                                    | Middle; closures allocate most           |
-| **Correctness**        | Reference (always correct)               | Most patterns correct; some edge cases produce invalid IL | All patterns correct                     |
+| **Correctness**        | Reference (always correct)               | Refuses or miscompiles some patterns                      | All patterns correct                     |
 | **Architecture**       | Heavyweight runtime compilation pipeline | Single-pass IL emission                                   | Multi-pass IR pipeline with optimization |
 | **Coroutines**         | Supported                                | Supported                                                 | Supported; the fastest to run            |
 | **Exception handling** | Full support                             | Supported, some edge cases                                | Full support                             |
