@@ -48,9 +48,6 @@ public class InvalidTreeTests
         ["a variable that nothing declares, in a filter"] = () =>
             TryCatch( Empty(), Catch( typeof( Exception ), Empty(), Parameter( typeof( bool ), "lost" ) ) ),
         ["a variable that nothing declares, in a lambda"] = () => Lambda<Func<int>>( Parameter( typeof( int ), "lost" ) ),
-        ["a try in a filter"] = () => TryCatch( Empty(), Catch( typeof( Exception ), Empty(), TryFinally( Constant( true ), Empty() ) ) ),
-        ["a try that catches, in a filter"] = () =>
-            TryCatch( Empty(), Catch( typeof( Exception ), Empty(), TryCatch( Constant( true ), Catch( typeof( Exception ), Constant( false ) ) ) ) ),
         ["a new abstract class"] = () => New( typeof( Shape ).GetConstructors( BindingFlags.Instance | BindingFlags.NonPublic )[0] )
     };
 

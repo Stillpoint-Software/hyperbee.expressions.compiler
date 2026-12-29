@@ -62,11 +62,9 @@ public class AcceptedDifferences
             "Assign.Left_ValueTypeContainsChildTryExpression",
             "Assign.ValueTypeIndexAssign"
         ],
-        ["It fails with .NET's compiler too: dotnet/runtime issue 20083."] =
+        [".NET refuses a try inside an exception filter, dotnet/runtime issue 20083. This compiler runs it."] =
         [
-            "ExceptionHandlingExpressions.TryFinallyWithinFilterCompiled",
-            "ExceptionHandlingExpressions.TryCatchWithinFilterCompiled",
-            "ExceptionHandlingExpressions.TryCatchThrowingWithinFilterCompiled"
+            "ExceptionHandlingExpressions.TryFinallyWithinFilterCompiledProhibited"
         ],
         ["It is about .NET's interpreter, and fails there: dotnet/runtime issue 19286."] =
         [

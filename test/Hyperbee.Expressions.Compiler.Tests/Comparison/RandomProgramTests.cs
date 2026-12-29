@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using Hyperbee.Expressions.Compiler.Tests.TestSupport;
 using static System.Linq.Expressions.Expression;
 
 namespace Hyperbee.Expressions.Compiler.Tests.Comparison;
@@ -32,9 +33,25 @@ public class RandomProgramTests
         comparer.AssertNoDifference( atLeast: count / 2 );
     }
 
+    [TestMethod]
+    public void ProgramsWithATryInAFilter()
+    {
+        var start = Setting( "COMPARISON_START", 0 );
+        var count = Setting( "COMPARISON_COUNT", 1_000 );
+
+        var comparer = new Comparer();
+
+        Parallel.For( start, start + count, seed =>
+            comparer.Compare( $"program {seed}", () => new Generator( seed, hasTryInFilter: true ).Create(), [[0, "a", null], [1, null, 2L], [-3, "", 5L]], exists: true,
+                forSystem: x => (LambdaExpression) new FilterMover().Visit( x ) ) );
+
+        Console.WriteLine( $"{comparer.Compared} programs" );
+        comparer.AssertNoDifference( atLeast: count / 2 );
+    }
+
     private static int Setting( string name, int otherwise ) => int.TryParse( Environment.GetEnvironmentVariable( name ), out var value ) ? value : otherwise;
 
-    private sealed class Generator( int seed )
+    private sealed class Generator( int seed, bool hasTryInFilter = false )
     {
         private static readonly Type[] Types =
         [
@@ -52,6 +69,7 @@ public class RandomProgramTests
         private readonly List<LabelTarget> _exits = [];
 
         private int _names;
+        private bool _isQuoted;
 
         public LambdaExpression Create()
         {
@@ -120,7 +138,13 @@ public class RandomProgramTests
                     return TryCatch( Value( type, depth ), Catch( Any( [typeof( Exception ), typeof( InvalidOperationException ), typeof( OverflowException )] ), Value( type, depth ) ) );
                 case 6:
                     var error = Variable( typeof( Exception ), Name( "e" ) );
-                    var filter = Trace.Of( Condition( Leaf( typeof( bool ) ), Leaf( typeof( bool ) ), Constant( true ) ) ); // .NET has no try in a filter
+                    var filter = Trace.Of( Condition( Leaf( typeof( bool ) ), Leaf( typeof( bool ) ), Constant( true ) ) );
+
+                    // .NET refuses this, and it is .NET that compiles a quoted lambda
+
+                    if ( hasTryInFilter && !_isQuoted )
+                        filter = WithoutExits( () => TryCatchFinally( Value( typeof( bool ), depth - 1 ), Trace.Of( Constant( 1 ) ), Catch( Variable( typeof( Exception ), Name( "e" ) ), filter ) ) );
+
                     return TryCatchFinally( Value( type, depth ), Trace.Of( Constant( 0 ) ), Catch( error, Block( Trace.Of( Property( Property( error, "Message" ), "Length" ) ), Value( type, depth ) ), filter ) );
                 case 7:
                     return Exits( type, depth );
@@ -159,7 +183,10 @@ public class RandomProgramTests
                 case 19:
                     return ArrayIndex( NewArrayInit( type, Value( type, depth ), Value( type, depth ) ), And( Value( typeof( int ), depth ), Constant( 1 ) ) );
                 case 20:
+                    var wasQuoted = _isQuoted;
+                    _isQuoted = true;
                     var quoted = WithoutExits( () => Lambda( Value( type, 1 ) ) );
+                    _isQuoted = wasQuoted;
                     return Invoke( Call( Quote( quoted ), quoted.GetType().GetMethod( "Compile", Type.EmptyTypes )! ) );
                 default:
                     return Operator( type, depth );

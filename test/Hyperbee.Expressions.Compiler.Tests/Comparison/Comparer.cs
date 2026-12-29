@@ -24,10 +24,18 @@ internal sealed class Comparer
     /// <summary>
     /// Compares one program, for each set of arguments. The function builds the program anew each time,
     /// so that no compiler sees what another did to it. One that .NET has no tree for is left out, unless
-    /// it <paramref name="exists"/>.
+    /// it <paramref name="exists"/>. One that .NET refuses can have another form that it accepts: see
+    /// <paramref name="forSystem"/>.
     /// </summary>
-    public void Compare( string name, Func<LambdaExpression> build, IReadOnlyList<object?[]>? inputs = null, bool exists = false )
+    public void Compare(
+        string name,
+        Func<LambdaExpression> build,
+        IReadOnlyList<object?[]>? inputs = null,
+        bool exists = false,
+        Func<LambdaExpression, LambdaExpression>? forSystem = null )
     {
+        forSystem ??= x => x;
+
         LambdaExpression lambda;
 
         try
@@ -41,7 +49,7 @@ internal sealed class Comparer
 
         inputs ??= [[]];
 
-        var system = Run( lambda, x => x.Compile(), inputs );
+        var system = Run( forSystem( lambda ), x => x.Compile(), inputs );
 
         if ( system == null )
             return; // .NET can't compile it, or makes a program that the runtime refuses
@@ -53,7 +61,7 @@ internal sealed class Comparer
         if ( ours.SequenceEqual( system ) )
             return;
 
-        var interpreted = Run( build(), x => x.Compile( preferInterpretation: true ), inputs );
+        var interpreted = Run( forSystem( build() ), x => x.Compile( preferInterpretation: true ), inputs );
 
         for ( var i = 0; i < system.Length; i++ )
         {

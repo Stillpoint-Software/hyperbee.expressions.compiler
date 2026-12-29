@@ -456,8 +456,13 @@ public static class HyperbeeCompiler
                 if ( NeedsCaptureScanning( s.SwitchValue ) )
                     return true;
                 foreach ( var c in s.Cases )
+                {
+                    foreach ( var testValue in c.TestValues )
+                        if ( NeedsCaptureScanning( testValue ) )
+                            return true;
                     if ( NeedsCaptureScanning( c.Body ) )
                         return true;
+                }
                 return NeedsCaptureScanning( s.DefaultBody );
             }
 
@@ -488,13 +493,15 @@ public static class HyperbeeCompiler
 
     private static bool ScanOnNewStack( Func<Expression, bool> scan, Expression node ) => StackGuard.Run( () => scan( node ) );
 
-    internal static bool ScanForNonEmbeddableConstants( Expression node )
+    private static bool ScanOnNewStack( Expression node, bool isFilter ) => StackGuard.Run( () => ScanForNonEmbeddableConstants( node, isFilter ) );
+
+    internal static bool ScanForNonEmbeddableConstants( Expression node, bool isFilter = false )
     {
         if ( node == null )
             return false;
 
         if ( !StackGuard.HasRoom )
-            return ScanOnNewStack( ScanForNonEmbeddableConstants, node );
+            return ScanOnNewStack( node, isFilter );
 
         if ( node is ConstantExpression constant && constant.Value != null )
         {
@@ -507,37 +514,37 @@ public static class HyperbeeCompiler
         {
             case BinaryExpression binary:
                 return binary.Conversion != null // a lambda
-                    || ScanForNonEmbeddableConstants( binary.Left )
-                    || ScanForNonEmbeddableConstants( binary.Right );
+                    || ScanForNonEmbeddableConstants( binary.Left, isFilter )
+                    || ScanForNonEmbeddableConstants( binary.Right, isFilter );
 
             case UnaryExpression unary:
-                return ScanForNonEmbeddableConstants( unary.Operand );
+                return ScanForNonEmbeddableConstants( unary.Operand, isFilter );
 
             case ConditionalExpression conditional:
-                return ScanForNonEmbeddableConstants( conditional.Test )
-                    || ScanForNonEmbeddableConstants( conditional.IfTrue )
-                    || ScanForNonEmbeddableConstants( conditional.IfFalse );
+                return ScanForNonEmbeddableConstants( conditional.Test, isFilter )
+                    || ScanForNonEmbeddableConstants( conditional.IfTrue, isFilter )
+                    || ScanForNonEmbeddableConstants( conditional.IfFalse, isFilter );
 
             case MethodCallExpression methodCall:
             {
-                if ( methodCall.Object != null && ScanForNonEmbeddableConstants( methodCall.Object ) )
+                if ( methodCall.Object != null && ScanForNonEmbeddableConstants( methodCall.Object, isFilter ) )
                     return true;
                 foreach ( var arg in methodCall.Arguments )
                 {
-                    if ( ScanForNonEmbeddableConstants( arg ) )
+                    if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                         return true;
                 }
                 return false;
             }
 
             case MemberExpression member:
-                return member.Expression != null && ScanForNonEmbeddableConstants( member.Expression );
+                return member.Expression != null && ScanForNonEmbeddableConstants( member.Expression, isFilter );
 
             case NewExpression newExpr:
             {
                 foreach ( var arg in newExpr.Arguments )
                 {
-                    if ( ScanForNonEmbeddableConstants( arg ) )
+                    if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                         return true;
                 }
                 return false;
@@ -547,38 +554,40 @@ public static class HyperbeeCompiler
             {
                 foreach ( var expr in block.Expressions )
                 {
-                    if ( ScanForNonEmbeddableConstants( expr ) )
+                    if ( ScanForNonEmbeddableConstants( expr, isFilter ) )
                         return true;
                 }
                 return false;
             }
 
             case TypeBinaryExpression typeBinary:
-                return ScanForNonEmbeddableConstants( typeBinary.Expression );
+                return ScanForNonEmbeddableConstants( typeBinary.Expression, isFilter );
 
             case TryExpression tryExpr:
             {
-                if ( ScanForNonEmbeddableConstants( tryExpr.Body ) )
+                if ( isFilter )
+                    return true; // the filter becomes a nested lambda: see FilterMethod
+                if ( ScanForNonEmbeddableConstants( tryExpr.Body, isFilter ) )
                     return true;
                 foreach ( var handler in tryExpr.Handlers )
                 {
-                    if ( handler.Filter != null && ScanForNonEmbeddableConstants( handler.Filter ) )
+                    if ( handler.Filter != null && ScanForNonEmbeddableConstants( handler.Filter, isFilter: true ) )
                         return true;
-                    if ( ScanForNonEmbeddableConstants( handler.Body ) )
+                    if ( ScanForNonEmbeddableConstants( handler.Body, isFilter ) )
                         return true;
                 }
-                if ( tryExpr.Finally != null && ScanForNonEmbeddableConstants( tryExpr.Finally ) )
+                if ( tryExpr.Finally != null && ScanForNonEmbeddableConstants( tryExpr.Finally, isFilter ) )
                     return true;
-                if ( tryExpr.Fault != null && ScanForNonEmbeddableConstants( tryExpr.Fault ) )
+                if ( tryExpr.Fault != null && ScanForNonEmbeddableConstants( tryExpr.Fault, isFilter ) )
                     return true;
                 return false;
             }
 
             case GotoExpression gotoExpr:
-                return gotoExpr.Value != null && ScanForNonEmbeddableConstants( gotoExpr.Value );
+                return gotoExpr.Value != null && ScanForNonEmbeddableConstants( gotoExpr.Value, isFilter );
 
             case LabelExpression labelExpr:
-                return labelExpr.DefaultValue != null && ScanForNonEmbeddableConstants( labelExpr.DefaultValue );
+                return labelExpr.DefaultValue != null && ScanForNonEmbeddableConstants( labelExpr.DefaultValue, isFilter );
 
             case LambdaExpression:
                 // Nested lambda -- always needs constants array (delegate is non-embeddable)
@@ -586,45 +595,45 @@ public static class HyperbeeCompiler
 
             case InvocationExpression invocation:
             {
-                if ( ScanForNonEmbeddableConstants( invocation.Expression ) )
+                if ( ScanForNonEmbeddableConstants( invocation.Expression, isFilter ) )
                     return true;
                 foreach ( var arg in invocation.Arguments )
                 {
-                    if ( ScanForNonEmbeddableConstants( arg ) )
+                    if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                         return true;
                 }
                 return false;
             }
 
             case LoopExpression loop:
-                return ScanForNonEmbeddableConstants( loop.Body );
+                return ScanForNonEmbeddableConstants( loop.Body, isFilter );
 
             case SwitchExpression switchExpr:
             {
-                if ( ScanForNonEmbeddableConstants( switchExpr.SwitchValue ) )
+                if ( ScanForNonEmbeddableConstants( switchExpr.SwitchValue, isFilter ) )
                     return true;
                 foreach ( var switchCase in switchExpr.Cases )
                 {
                     foreach ( var testValue in switchCase.TestValues )
                     {
-                        if ( ScanForNonEmbeddableConstants( testValue ) )
+                        if ( ScanForNonEmbeddableConstants( testValue, isFilter ) )
                             return true;
                     }
-                    if ( ScanForNonEmbeddableConstants( switchCase.Body ) )
+                    if ( ScanForNonEmbeddableConstants( switchCase.Body, isFilter ) )
                         return true;
                 }
-                if ( switchExpr.DefaultBody != null && ScanForNonEmbeddableConstants( switchExpr.DefaultBody ) )
+                if ( switchExpr.DefaultBody != null && ScanForNonEmbeddableConstants( switchExpr.DefaultBody, isFilter ) )
                     return true;
                 return false;
             }
 
             case IndexExpression indexExpr:
             {
-                if ( indexExpr.Object != null && ScanForNonEmbeddableConstants( indexExpr.Object ) )
+                if ( indexExpr.Object != null && ScanForNonEmbeddableConstants( indexExpr.Object, isFilter ) )
                     return true;
                 foreach ( var arg in indexExpr.Arguments )
                 {
-                    if ( ScanForNonEmbeddableConstants( arg ) )
+                    if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                         return true;
                 }
                 return false;
@@ -634,14 +643,14 @@ public static class HyperbeeCompiler
             {
                 foreach ( var arg in listInit.NewExpression.Arguments )
                 {
-                    if ( ScanForNonEmbeddableConstants( arg ) )
+                    if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                         return true;
                 }
                 foreach ( var init in listInit.Initializers )
                 {
                     foreach ( var arg in init.Arguments )
                     {
-                        if ( ScanForNonEmbeddableConstants( arg ) )
+                        if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                             return true;
                     }
                 }
@@ -652,17 +661,17 @@ public static class HyperbeeCompiler
             {
                 foreach ( var arg in memberInit.NewExpression.Arguments )
                 {
-                    if ( ScanForNonEmbeddableConstants( arg ) )
+                    if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                         return true;
                 }
-                return ScanMemberBindings( memberInit.Bindings );
+                return ScanMemberBindings( memberInit.Bindings, isFilter );
             }
 
             case NewArrayExpression newArray:
             {
                 foreach ( var expr in newArray.Expressions )
                 {
-                    if ( ScanForNonEmbeddableConstants( expr ) )
+                    if ( ScanForNonEmbeddableConstants( expr, isFilter ) )
                         return true;
                 }
                 return false;
@@ -679,14 +688,14 @@ public static class HyperbeeCompiler
         }
     }
 
-    private static bool ScanMemberBindings( IEnumerable<MemberBinding> bindings )
+    private static bool ScanMemberBindings( IEnumerable<MemberBinding> bindings, bool isFilter )
     {
         foreach ( var binding in bindings )
         {
             switch ( binding )
             {
                 case MemberAssignment assignment:
-                    if ( ScanForNonEmbeddableConstants( assignment.Expression ) )
+                    if ( ScanForNonEmbeddableConstants( assignment.Expression, isFilter ) )
                         return true;
                     break;
                 case MemberListBinding listBinding:
@@ -694,13 +703,13 @@ public static class HyperbeeCompiler
                     {
                         foreach ( var arg in init.Arguments )
                         {
-                            if ( ScanForNonEmbeddableConstants( arg ) )
+                            if ( ScanForNonEmbeddableConstants( arg, isFilter ) )
                                 return true;
                         }
                     }
                     break;
                 case MemberMemberBinding memberBinding:
-                    if ( ScanMemberBindings( memberBinding.Bindings ) )
+                    if ( ScanMemberBindings( memberBinding.Bindings, isFilter ) )
                         return true;
                     break;
             }

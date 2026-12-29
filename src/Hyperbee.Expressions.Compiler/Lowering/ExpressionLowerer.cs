@@ -2427,10 +2427,11 @@ public class ExpressionLowerer
 
     private void LowerTryCatch( TryExpression node )
     {
-        // The runtime allows no exception block inside a filter
+        // The runtime allows no exception block inside a filter. FilterMethod has moved each filter that
+        // has one into a method of its own, apart from those that read something a lambda can't share.
 
         if ( _regionStack != null && _regionStack.Contains( RegionKind.Filter ) )
-            throw new InvalidOperationException( "A try expression can't be inside an exception filter." );
+            throw new InvalidOperationException( "A try expression can't be inside an exception filter that reads a by-ref parameter, a ref struct or, in a custom expression, a variable of an async or enumerable block." );
 
         var isVoid = node.Type == typeof( void );
 

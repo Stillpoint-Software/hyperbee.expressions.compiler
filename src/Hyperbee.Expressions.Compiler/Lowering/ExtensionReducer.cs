@@ -40,6 +40,11 @@ internal sealed class ExtensionReducer : DeepVisitor
     protected override Expression VisitBinary( BinaryExpression node ) =>
         node.Conversion != null && !_isQuoted ? Visit( ConversionInliner.Inline( node ) )! : base.VisitBinary( node );
 
+    // A custom expression can reduce to a catch clause
+
+    protected override CatchBlock VisitCatchBlock( CatchBlock node ) =>
+        _isQuoted ? base.VisitCatchBlock( node ) : FilterMethod.Separate( base.VisitCatchBlock( node ) );
+
     protected override Expression VisitExtension( Expression node )
     {
         // A coroutine block is lowered as a whole, and its reduction depends on the compiler

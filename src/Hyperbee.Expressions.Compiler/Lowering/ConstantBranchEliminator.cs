@@ -41,6 +41,11 @@ internal sealed class ConstantBranchEliminator : DeepVisitor
     protected override Expression VisitUnary( UnaryExpression node )
         => node.NodeType == ExpressionType.Quote ? node : base.VisitUnary( node );
 
+    // Before a coroutine block reduces, because the block has to see that it shares variables with
+    // the filter. What a custom expression reduces to is not here yet: see ExtensionReducer.
+    protected override CatchBlock VisitCatchBlock( CatchBlock node )
+        => FilterMethod.Separate( base.VisitCatchBlock( node ) );
+
     protected override Expression VisitConditional( ConditionalExpression node )
     {
         var result = base.VisitConditional( node );
