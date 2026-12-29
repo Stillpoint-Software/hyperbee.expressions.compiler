@@ -1,7 +1,7 @@
 ---
 layout: default
 title: Fast expression tree compiler for .NET
-description: "Hyperbee.Expressions.Compiler is a fast, drop-in replacement for Expression.Compile() in .NET. It compiles trees that FastExpressionCompiler declines."
+description: "Hyperbee.Expressions.Compiler is a fast, drop-in replacement for Expression.Compile() in .NET. It passes every one of .NET's own expression compiler tests that applies to it."
 nav_order: 1
 tableOfContents: false
 hero:
@@ -55,20 +55,20 @@ See the [published benchmarks](performance.html) for how the speed was measured.
 
 | Topic | Description |
 |-------|-------------|
-| [Comparison](comparison.html) | When to use HEC, FastExpressionCompiler or `Expression.Compile()` |
+| [Comparison](comparison.html) | Correctness, speed, and when to use each compiler |
 | [Overview](overview.html) | Architecture, compilation pipeline, optimization passes |
 | [API Reference](api.html) | `HyperbeeCompiler`, `HyperbeeExpressionCompiler`, `CompileToMethod` |
 | [Diagnostics](diagnostics.html) | IR capture, `CompilerDiagnostics`, `IRFormatter` |
-| [Performance](performance.html) | Benchmarks vs System compiler and FastExpressionCompiler |
+| [Performance](performance.html) | Compile time, execution time and allocation |
 
 ---
 
 ## Highlights
 
 - Compiles **10-46x as fast** as the System compiler
-- Compiles large expressions faster than FastExpressionCompiler (FEC), which is faster on small ones
+- Passes all 24,061 of [.NET's own test cases that apply to it](comparison.html#correctness) on .NET 11
 - Runs coroutines that don't suspend **14-23x as fast** as the System compiler
-- Supports all expression patterns -- including those FEC does not support
+- Emits trees with nested lambdas and closures into a `MethodBuilder`
 - Fully compatible with `AsyncBlockExpression` state machines via ambient context
 - `IExpressionCompiler` interface for DI-friendly injection
 

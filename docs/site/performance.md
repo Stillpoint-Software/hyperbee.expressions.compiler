@@ -56,7 +56,7 @@ absolute times across tables. All tiers in a table come from one run.
 
 HEC compiles **10-46x as fast** as the System compiler.
 
-**FEC compiles small expressions faster than HEC does.** FEC walks the
+**HEC and FEC are 0.3-2.7 us apart on the small expressions, with FEC ahead.** FEC walks the
 expression tree and emits IL. HEC lowers to an IR, runs three passes over it, and then emits.
 
 **HEC compiles the large expression 2.2x as fast as FEC.** It has 200 conditions.
@@ -199,8 +199,8 @@ to be made each time, in any compiler. HEC makes one 6-7x as fast as SEC. See [C
 | Fastest compilation of small expressions, and fewest allocations | FEC |
 | Maximum compatibility, no extra dependency | SEC (`lambda.Compile()`) |
 
-FEC compiles small expressions faster than HEC, and always allocates less to compile. HEC wins on large
-expressions, on running coroutines, and on the patterns that FEC does not support.
+HEC and FEC are both many times as fast as SEC. FEC is slightly faster on small expressions and allocates less.
+HEC is faster on large expressions and on running coroutines, and it handles the patterns that FEC does not support.
 
 ---
 
