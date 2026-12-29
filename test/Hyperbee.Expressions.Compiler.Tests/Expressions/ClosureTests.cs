@@ -600,4 +600,27 @@ public class ClosureTests
                 Expression.Lambda<Func<int, int>>( Expression.PreIncrementAssign( x ), x ),
                 Expression.Lambda<Func<int>>( x ) ) );
     }
+
+    // --- A closure that is only in the test value of a switch case ---
+
+    [TestMethod]
+    [DataRow( CompilerType.System )]
+    [DataRow( CompilerType.Hyperbee )]
+    public void Closure_InATestValueOfASwitch( CompilerType compilerType )
+    {
+        // Both lambdas share the variable. The inner one is the only lambda in the outer one.
+
+        var x = Expression.Variable( typeof( int ), "x" );
+        var inner = Expression.Lambda<Func<int>>( x );
+        var outer = Expression.Lambda<Func<string>>( Expression.Switch(
+            Expression.Constant( 5 ),
+            Expression.Constant( "other" ),
+            Expression.SwitchCase( Expression.Constant( "match" ), Expression.Call( inner, "Invoke", null ) ) ) );
+
+        var lambda = Expression.Lambda<Func<string>>( Expression.Block( [x],
+            Expression.Assign( x, Expression.Constant( 5 ) ),
+            Expression.Call( outer, "Invoke", null ) ) );
+
+        Assert.AreEqual( "match", lambda.Compile( compilerType )() );
+    }
 }
