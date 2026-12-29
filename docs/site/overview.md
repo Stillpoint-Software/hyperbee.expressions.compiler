@@ -1,6 +1,7 @@
 ---
 layout: default
 title: Overview
+description: "How HyperbeeCompiler turns a .NET expression tree into a delegate: lowering, optimization passes, constants, IL, async blocks, and supported expressions."
 nav_order: 2
 ---
 
@@ -79,7 +80,7 @@ A coroutine block that reads a variable owned by an enclosing scope shares that 
 enclosing lambda. HEC hoists the variable into a cell that the state machine carries in a field, so the
 block's body is still compiled once.
 
-See [Coroutine bodies](performance.md#coroutine-bodies) for measurements.
+See [Coroutine bodies](performance.html#coroutine-bodies) for measurements.
 
 For `AsyncBlockExpression` reductions that occur outside an explicit `HyperbeeCompiler.Compile()`
 call (e.g., in outer expressions compiled by the System compiler), call `UseAsDefault()` at
@@ -117,5 +118,5 @@ Patterns not supported by FastExpressionCompiler that HEC handles include:
 - Compilation is thread-safe -- `HyperbeeCompiler` has no instance state.
 - The IR is not cached -- each `Compile()` call traverses and emits from scratch.
 - For heavy compilation workloads, consider compiling once and caching the delegate.
-- See [API Reference](api.md) for all public methods.
-- See [Performance](performance.md) for benchmark results.
+- See [API Reference](api.html) for all public methods.
+- See [Performance](performance.html) for benchmark results.

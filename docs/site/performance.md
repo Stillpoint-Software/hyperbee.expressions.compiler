@@ -1,6 +1,7 @@
 ---
 layout: default
 title: Performance
+description: "Benchmarks of Hyperbee.Expressions.Compiler against Expression.Compile() and FastExpressionCompiler: compile time, execution time, and allocation."
 nav_order: 5
 ---
 

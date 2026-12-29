@@ -1,6 +1,7 @@
 ---
 layout: default
 title: API Reference
+description: "Reference for HyperbeeCompiler: Compile, TryCompile, CompileWithFallback, CompileToMethod, UseAsDefault, and dependency injection."
 nav_order: 3
 ---
 
@@ -197,5 +198,5 @@ var fn = lambda.CompileHyperbee();
 - All `HyperbeeCompiler` methods are thread-safe -- there is no shared mutable state.
 - `CompileToMethod` and `CompileToInstanceMethod` leave nothing in memory that the method needs.
   Use `Compile()` for expressions that refer to objects in memory.
-- See [Diagnostics](diagnostics.md) for `CompilerDiagnostics` and IR capture.
-- See [Performance](performance.md) for benchmark comparisons.
+- See [Diagnostics](diagnostics.html) for `CompilerDiagnostics` and IR capture.
+- See [Performance](performance.html) for benchmark comparisons.
