@@ -2,9 +2,7 @@
 layout: default
 title: Comparison
 nav_order: 1.5
-description: >-
-  Hyperbee.Expressions.Compiler compared with FastExpressionCompiler and Expression.Compile():
-  which expression trees each one compiles, speed, allocation, and when to choose each.
+description: "Hyperbee.Expressions.Compiler compared with FastExpressionCompiler and Expression.Compile(): which expression trees each one compiles, speed, allocation, and when to choose each."
 ---
 
 # Comparison with FastExpressionCompiler and Expression.Compile()
@@ -100,7 +98,7 @@ A newer FEC release may change these results. The test suite records each known 
 | Allocation per compile, no closures | Highest | Lowest | 23-56% less than System |
 | `BlockAsync` and `BlockEnumerable` | Supported | Supported | Supported, fastest to run when the body doesn't suspend |
 
-See [Performance](performance.md) for the full tables and how they were measured.
+See [Performance](performance.html) for the full tables and how they were measured.
 
 ---
 

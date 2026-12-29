@@ -1,0 +1,10 @@
+# Hyperbee.Expressions.Compiler
+
+> A fast compiler for .NET expression trees (System.Linq.Expressions). It is a drop-in replacement for Expression.Compile() that compiles 10-46x as fast in its published benchmarks. MIT licensed. Targets net11.0, net10.0 and netstandard2.1.
+
+- Install: `dotnet add package Hyperbee.Expressions.Compiler`
+- Use: `using Hyperbee.Expressions.Compiler;` then `HyperbeeCompiler.Compile( lambda )` in place of `lambda.Compile()`
+- Use it when FastExpressionCompiler (FEC) declines an expression tree or gives a different result from Expression.Compile(), when a tree with nested lambdas must be emitted into a MethodBuilder, or for large expressions.
+- Prefer FEC when it handles the trees and they are small, or when allocation matters most.
+- All three compilers support BlockAsync and BlockEnumerable from Hyperbee.Expressions.
+- Prefer Expression.Compile() for Native AOT, or when a few lambdas are compiled once and cached.

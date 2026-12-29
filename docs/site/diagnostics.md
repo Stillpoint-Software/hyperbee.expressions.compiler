@@ -1,6 +1,7 @@
 ---
 layout: default
 title: Diagnostics
+description: "Capture the intermediate representation (IR) of a compiled expression tree with CompilerDiagnostics, and read the listing."
 nav_order: 4
 ---
 
@@ -72,12 +73,10 @@ var diagnostics = new CompilerDiagnostics
 The captured IR listing is a human-readable text representation of the optimized instruction stream.
 
 ```
-0000  LoadArg                  0
-0001  LoadConst                [0] 1
+0000  LoadArg                 1
+0001  LoadInt                 1
 0002  Add
 0003  Ret
-
-Locals:
 ```
 
 Each line has the format:
@@ -90,13 +89,15 @@ For instructions with operands, the operand is shown with context:
 
 | Instruction | Operand Format |
 |-------------|----------------|
+| `LoadArg` | The argument index. Argument 0 is the delegate's hidden target, so the first parameter is 1 |
+| `LoadInt` | The integer value |
 | `LoadConst` | `[idx] value` -- method, ctor, field, type, or constant value |
 | `Call` / `CallVirt` | `[idx] Type.Method()` |
 | `LoadLocal` / `StoreLocal` | `[idx] name (Type)` |
 | `Branch` / `Label` | `L{label:D4} -> {target:D4}` |
 | Type operations | `[idx] TypeName` |
 
-After the instructions, a `Locals:` section lists declared locals:
+If the lambda has locals, a `Locals:` section lists them after the instructions:
 
 ```
 Locals:
@@ -111,25 +112,24 @@ Locals:
 For a simple addition lambda `(int x) => x + 1`:
 
 ```
-0000  LoadArg                  0
-0001  LoadConst                [0] 1
+0000  LoadArg                 1
+0001  LoadInt                 1
 0002  Add
 0003  Ret
 ```
 
-For an if/else:
+For a conditional lambda `(int x) => x > 0 ? x : 0`:
 
 ```
-0000  LoadArg                  0
-0001  LoadConst                [0] 0
-0002  Cgt
-0003  BranchFalse              L0001 -> 0007
-0004  LoadArg                  0
-0005  Branch                   L0002 -> 0009
-0006  Label                    L0001 -> 0007
-0007  LoadConst                [1] 0
-0008  Label                    L0002 -> 0009
-0009  Ret
+0000  LoadArg                 1
+0001  LoadInt                 0
+0002  BranchLessEqual         L0000 -> 0006
+0003  LoadArg                 1
+0004  Branch                  L0001 -> 0008
+0005  Label                   L0000 -> 0006
+0006  LoadInt                 0
+0007  Label                   L0001 -> 0008
+0008  Ret
 ```
 
 ---

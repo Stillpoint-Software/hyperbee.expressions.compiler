@@ -1,0 +1,54 @@
+---
+import Default from '@astrojs/starlight/components/Footer.astro';
+---
+
+<Default />
+<p class="copyright">
+  &copy; {new Date().getFullYear()} <a href="https://www.stillpointsoftware.net/">Stillpoint Software</a>
+</p>
+
+<script>
+  // Draws ```mermaid blocks. Mermaid loads only on pages that have one.
+  const sources = [...document.querySelectorAll<HTMLElement>('pre[data-language="mermaid"]')].map((pre) => ({
+    block: pre.closest<HTMLElement>('.expressive-code') ?? pre,
+    text: [...pre.querySelectorAll('.ec-line')].map((line) => line.textContent?.replace(/\n$/, '')).join('\n'),
+  }));
+
+  if (sources.length) {
+    const { default: mermaid } = await import('mermaid');
+    const diagrams = sources.map(({ block, text }) => {
+      const diagram = document.createElement('div');
+      diagram.className = 'mermaid-diagram';
+      block.after(diagram);
+      return { block, text, diagram };
+    });
+
+    let count = 0;
+    const draw = async () => {
+      mermaid.initialize({
+        startOnLoad: false,
+        theme: document.documentElement.dataset.theme === 'light' ? 'default' : 'dark',
+        // Mermaid wraps labels at 200px by default, which makes the diagrams very tall.
+        flowchart: { htmlLabels: false, useMaxWidth: true, wrappingWidth: 460, nodeSpacing: 28, rankSpacing: 38, padding: 10 },
+      });
+      for (const { block, text, diagram } of diagrams) {
+        const { svg } = await mermaid.render(`mermaid-${count++}`, text);
+        diagram.innerHTML = svg;
+        block.hidden = true;
+      }
+    };
+
+    await draw();
+    new MutationObserver(draw).observe(document.documentElement, { attributeFilter: ['data-theme'] });
+  }
+</script>
+
+<style>
+  .copyright {
+    margin-top: 2rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+</style>
