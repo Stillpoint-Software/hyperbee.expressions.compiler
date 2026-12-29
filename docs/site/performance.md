@@ -64,16 +64,19 @@ expression tree and emits IL. HEC lowers to an IR, runs three passes over it, an
 ### What FEC does not support
 
 To see what FEC 6.0.0 doesn't support, we ran the tests that this project adapted from .NET's own compiler with FEC
-in its place, with its fallback to the System compiler turned off. HEC passes 24,053 and skips 37. With FEC:
+in its place, with its fallback to the System compiler turned off. This was on .NET 11, and the run continued after each crash, so
+every test has a result. HEC passes 24,061 and skips the 29 that don't apply to it. With FEC:
 
 | Result | Tests |
 |---|---:|
-| Passed | 11,882 |
-| FEC refused the expression | 418 |
-| FEC made invalid IL, which throws when it is called | 343 |
-| Other failures, such as a wrong answer or a missing exception | 483 |
+| Passed | 19,200 |
+| FEC refused the expression | 1,575 |
+| FEC made invalid IL, which throws when it is called | 433 |
+| Other failures, such as a wrong answer or a missing exception | 1,234 |
+| Ended or hung the process | 1,619 |
 
-20 of the 196 test classes also crashed the process, so their other tests have no result. Examples:
+Many of these share a cause, because one test often repeats an expression over many types. With the fallback on, which
+is FEC's default, 20,714 pass. Examples:
 
 - **Refused:** exception filters, and arithmetic on `decimal?`.
 - **Invalid IL:** a collection initializer whose `Add` returns a value, and a rethrow inside a nested `try`.

@@ -4,8 +4,9 @@
 It is a drop-in replacement for `Expression.Compile()` that compiles **10-46x as fast** as the System compiler in the
 [benchmarks below](#performance).
 
-It also compiles expression trees that [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) (FEC)
-declines, and emits trees with nested lambdas and closures into a `MethodBuilder` on modern .NET.
+The speed doesn't cost correctness. HEC runs .NET's own expression compiler tests on every pull request, and
+[passes every one that applies to it](#correctness). It also emits trees with nested lambdas and closures into a
+`MethodBuilder` on modern .NET.
 
 ```
 dotnet add package Hyperbee.Expressions.Compiler
@@ -29,31 +30,60 @@ Targets `net11.0`, `net10.0` and `netstandard2.1`. MIT licensed.
 
 **Use HEC when:**
 
+- Speed and correctness across all expression tree combinations matter.
 - `Expression.Compile()` is a measurable cost, such as in rule engines, mappers, serializers or dynamic queries.
-- FEC declines your expression trees or gives a different result from the System compiler. See [the cases checked](#compared-with-fastexpressioncompiler).
-- You need to emit trees with nested lambdas into a `MethodBuilder`. Modern .NET has no `CompileToMethod` for expression trees, and FEC's
-  `CompileFastToIL` declines nested lambdas.
+- You need to emit trees with nested lambdas into a `MethodBuilder`. Modern .NET has no `CompileToMethod` for expression trees.
 - You run `BlockAsync` or `BlockEnumerable`, the async/await and yield-return expression nodes from
-  [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions). All three compilers support them, and HEC's run fastest
-  when the body doesn't suspend.
+  [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions). All three compilers support them, and HEC's run fastest.
 
 **Use something else when:**
 
-- **FEC handles your trees and they are small.** FEC compiles small expressions faster than HEC and always allocates less.
+- **Your trees are small, and every microsecond or kilobyte of compile cost counts.**
+  [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) (FEC) compiles the small expressions in our benchmarks
+  0.3-2.7 us faster than HEC and allocates 1-6 KB less. Check that it handles your trees.
 - **You compile a few lambdas once and cache them.** `Expression.Compile()` needs no extra package, and its delegates run a fraction of a nanosecond faster per call.
 - **You target Native AOT.** HEC generates IL at runtime. `Expression.Compile()` can interpret the tree instead.
 
 ## Compared with other compilers
 
+HEC and FEC are both many times as fast as the System compiler. They differ by a few microseconds on small expressions,
+where FEC is ahead, and HEC is more than twice as fast on the large one. The bigger difference is [correctness](#correctness).
+
 |                                      | System (`Compile`) | FEC 6.0.0 (`CompileFast`)          | HEC (`HyperbeeCompiler.Compile`)   |
 | ------------------------------------ | ------------------ | ---------------------------------- | ---------------------------------- |
 | **Compile speed**                    | Baseline           | 14-58x as fast                     | 10-46x as fast                     |
 | **Large expression (200 conditions)** | 4,553 us          | 319 us                             | 147 us                             |
-| **Allocation per compile**           | Highest without closures | Lowest                       | Between the two without closures   |
+| **Allocation per compile**           | Highest without closures | Lowest                       | Low                                |
 | **`BlockAsync` / `BlockEnumerable`** | Supported          | Supported                          | Supported, fastest without suspension |
 | **Emit into a `MethodBuilder`**      | No                 | Without nested lambdas             | Yes, with nested lambdas           |
 
-### Compared with FastExpressionCompiler
+### Correctness
+
+We run 24,090 test cases from [.NET's own expression compiler tests](https://github.com/dotnet/runtime/tree/83d6db9706cf44e29cf650e0c08e571d9fe7a773/src/libraries/System.Linq.Expressions/tests)
+against HEC. On .NET 11, 29 of them don't apply to HEC, and **HEC passes all of the other 24,061**.
+
+| .NET 11                                         | HEC        | FEC 6.0.0 |
+| ----------------------------------------------- | ---------: | --------: |
+| **Passed**                                      | **24,061** | 19,200    |
+| Declined the expression                         | 0          | 1,575     |
+| Wrong result, or a missing or wrong exception   | 0          | 1,234     |
+| Invalid program                                 | 0          | 433       |
+| Ended or hung the process                       | 0          | 1,619     |
+
+Many of the FEC cases share a cause, because one test often repeats an expression over many types. FEC ran with its fallback
+turned off. With the fallback on, which is its default, the System compiler takes the trees that FEC declines, and 20,714 pass.
+
+The 29 cases that we skip are not expressions that HEC fails to compile:
+
+- **17** compare the exact IL text that the System compiler writes. HEC writes its own IL.
+- **8** expect the System compiler to fail, on a static member in an initializer or a `try` inside an exception filter. HEC compiles and runs these.
+- **3** fail with the System compiler too, and are recorded as .NET issues.
+- **1** expects a lambda with 65,535 parameters to be refused when it is compiled. HEC refuses it when it is called.
+
+On .NET 10 we skip 6 more, because they use a type that .NET 10 doesn't make public. Each reason is recorded in
+[`AcceptedDifferences.cs`](https://github.com/Stillpoint-Software/hyperbee.expressions.compiler/blob/main/test/Hyperbee.Expressions.Compiler.Tests.Microsoft/Support/AcceptedDifferences.cs).
+
+### Examples
 
 When FEC declines a tree, `CompileFast()` falls back to the System compiler by default. The result is correct, without the speedup.
 In the other cases below, no fallback happens.
@@ -68,9 +98,6 @@ In the other cases below, no fallback happens.
 | `ListInit` on a `HashSet<int>`                   | Compiles and runs         | Throws `InvalidProgramException` |
 
 These were checked on .NET 10 and .NET 11 on 2026-12-27. The [comparison page](https://stillpoint-software.github.io/hyperbee.expressions.compiler/comparison.html) has the full list and code to reproduce it.
-
-This project also runs tests adapted from .NET's own expression compiler tests. HEC passes 24,053 and skips 37, each with a recorded reason.
-With FEC 6.0.0 and its fallback turned off, 11,882 pass and 1,244 fail. The others have no result, mainly because 20 of the 196 test classes crash the process.
 
 ## Usage
 
@@ -142,8 +169,9 @@ variable, so two closures that share one don't see each other's changes.
 - **Closure** returns a lambda that captures a variable.
 - **Large** has 200 conditions.
 
-FEC compiles small expressions faster, and HEC compiles the large one faster. For expressions without closures, HEC
-allocates 23-56% less than System. With closures it allocates 4-23% more. FEC always allocates least.
+HEC and FEC are 0.3-2.7 us apart on the small expressions, with FEC ahead. HEC compiles the large one 2.2x as fast as FEC.
+
+For expressions without closures, HEC allocates 23-56% less than System. With closures it allocates 4-23% more. FEC allocates least.
 
 ### Coroutines
 
@@ -225,7 +253,7 @@ The compiler uses a four-stage pipeline:
 
 - [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) by Maksim Volkau -
   the inspiration and benchmark target. FEC pioneered high-performance expression compilation
-  and remains the fastest option available. :heart:
+  for .NET. :heart:
 - [System.Linq.Expressions](https://learn.microsoft.com/en-us/dotnet/api/system.linq.expressions) -
   the reference implementation and correctness baseline.
 
