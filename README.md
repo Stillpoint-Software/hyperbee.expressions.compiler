@@ -215,7 +215,7 @@ The compiler uses a four-stage pipeline:
 │ 2 · Transform                                    optimization passes │
 ├──────────────────────────────────────────────────────────────────────┤
 │ StackSpillPass   empty the evaluation stack at exception boundaries  │
-│ PeepholePass     nine local rewrites: load/store, box/unbox,         │
+│ PeepholePass     local rewrites: load/store, box/unbox,              │
 │                  dup/pop, branch fusion                              │
 │ DeadCodePass     remove unreachable instructions                     │
 │ IRValidator      structural correctness checks (debug builds)        │
@@ -242,10 +242,13 @@ The compiler uses a four-stage pipeline:
 
 ## Documentation
 
+- [Getting started](https://stillpoint-software.github.io/hyperbee.expressions.compiler/getting-started.html)
 - [Comparison with FEC and the System compiler](https://stillpoint-software.github.io/hyperbee.expressions.compiler/comparison.html)
 - [API reference](https://stillpoint-software.github.io/hyperbee.expressions.compiler/api.html)
 - [Performance](https://stillpoint-software.github.io/hyperbee.expressions.compiler/performance.html)
-- [Architecture](https://stillpoint-software.github.io/hyperbee.expressions.compiler/overview.html)
+- [Compile to a method](https://stillpoint-software.github.io/hyperbee.expressions.compiler/compile-to-method.html)
+- [Async and enumerable blocks](https://stillpoint-software.github.io/hyperbee.expressions.compiler/coroutines.html)
+- [How it works](https://stillpoint-software.github.io/hyperbee.expressions.compiler/overview.html)
 - [Diagnostics](https://stillpoint-software.github.io/hyperbee.expressions.compiler/diagnostics.html)
 - [`llms.txt`](https://stillpoint-software.github.io/hyperbee.expressions.compiler/llms.txt), an index of these pages for AI tools
 
