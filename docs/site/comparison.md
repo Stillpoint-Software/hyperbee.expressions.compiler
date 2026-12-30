@@ -2,7 +2,7 @@
 layout: default
 title: Comparison
 nav_order: 1.5
-description: "Hyperbee.Expressions.Compiler compared with Expression.Compile() and FastExpressionCompiler: correctness, speed, allocation, and when to choose each."
+description: "Hyperbee.Expressions.Compiler compared with Expression.Compile() and FastExpressionCompiler: correctness, speed, allocation, and trees that behave differently."
 ---
 
 # Comparison with Expression.Compile() and FastExpressionCompiler
@@ -12,23 +12,12 @@ description: "Hyperbee.Expressions.Compiler compared with Expression.Compile() a
 `Expression.Compile()`, and both are many times as fast. They differ by a few microseconds on small
 expressions. The bigger difference is correctness.
 
-## Which one to choose
-
-### Hyperbee.Expressions.Compiler
+## When to use HEC
 
 - You want speed and correct results for every kind of expression tree.
 - You compile large expressions.
 - You write trees with nested lambdas into a `MethodBuilder`.
 - You run `BlockAsync` or `BlockEnumerable`.
-
-### FastExpressionCompiler
-
-- It handles your expression trees, they are small, and every microsecond or kilobyte of compile cost counts.
-
-### Expression.Compile()
-
-- You compile a few lambdas once and keep them, so compile time doesn't matter.
-- You target Native AOT, where IL can't be generated at runtime.
 
 ## Correctness
 
@@ -73,6 +62,8 @@ On .NET 10, HEC skips 6 more, because they use a type that .NET 10 doesn't make 
 | Large expression (200 conditions) | 4,553 us | 319 us | 147 us |
 | Allocation per compile, no closures | Highest | Lowest | 23-56% less than System |
 | `BlockAsync` and `BlockEnumerable` | Supported | Supported | Supported, fastest to run when the body doesn't suspend |
+
+HEC compiles the large expression 2.2x as fast as FEC. On the small ones FEC is 0.3-2.7 us faster and allocates 1-6 KB less.
 
 See [Performance](performance.html) for the full tables and how they were measured.
 
@@ -145,11 +136,11 @@ A newer FEC release may change these results. The test suite records each known 
 | Nested lambda | Emits | Declines |
 | Nested lambda that captures a parameter | Emits | Declines |
 
-## Limits of HEC
+## Requirements
 
-### Native AOT
+### Runtime
 
-HEC generates IL at runtime, so it does not work with Native AOT.
+HEC targets `net11.0`, `net10.0` and `netstandard2.1`. It generates IL at runtime, so it does not support Native AOT.
 
 ### CompileToMethod
 
