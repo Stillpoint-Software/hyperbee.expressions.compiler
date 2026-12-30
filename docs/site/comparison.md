@@ -2,23 +2,70 @@
 layout: default
 title: Comparison
 nav_order: 1.5
-description: "Hyperbee.Expressions.Compiler compared with FastExpressionCompiler and Expression.Compile(): which expression trees each one compiles, speed, allocation, and when to choose each."
+description: "Hyperbee.Expressions.Compiler compared with Expression.Compile() and FastExpressionCompiler: correctness, speed, allocation, and when to choose each."
 ---
 
-# Comparison with FastExpressionCompiler and Expression.Compile()
+# Comparison with Expression.Compile() and FastExpressionCompiler
 
 `Hyperbee.Expressions.Compiler` (HEC) and
 [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) (FEC) both replace
-`Expression.Compile()` with something faster.
+`Expression.Compile()`, and both are many times as fast. They differ by a few microseconds on small
+expressions. The bigger difference is correctness.
 
-- **Choose FEC** when it handles your expression trees, and they are small or allocation matters most.
-- **Choose HEC** when FEC declines your trees or gives a different result, when you emit trees with
+- **Choose HEC** when speed and correctness across all expression trees matter, when you emit trees with
   nested lambdas into a `MethodBuilder`, or when you compile large expressions.
+- **Choose FEC** when it handles your expression trees, they are small, and every microsecond or kilobyte
+  of compile cost counts.
 - **Choose `Expression.Compile()`** when compile time does not matter, or when you target Native AOT.
 
 ---
 
-## Expression trees that behave differently
+## Correctness
+
+This project runs 24,090 test cases from .NET's own expression compiler tests. On .NET 11, 29 of them
+don't apply to HEC, and **HEC passes all of the other 24,061**. We ran the same cases with FEC in its place.
+
+| .NET 11 | HEC | FEC 6.0.0 |
+|---------|----:|----------:|
+| **Passed** | **24,061** | 19,200 |
+| Declined the expression | 0 | 1,575 |
+| Wrong result, or a missing or wrong exception | 0 | 1,234 |
+| Invalid program | 0 | 433 |
+| Ended or hung the process | 0 | 1,619 |
+
+Many of the FEC cases share a cause, because one test often repeats an expression over many types. FEC ran
+with its fallback turned off. With the fallback on, which is its default, 20,714 pass.
+
+### The tests that HEC skips
+
+None of the 29 is an expression that HEC fails to compile.
+
+| Tests | Reason |
+|------:|--------|
+| 17 | They compare the exact IL text that the System compiler writes. |
+| 8 | They expect the System compiler to fail, on a static member in an initializer or a `try` inside an exception filter. HEC compiles and runs these. |
+| 3 | They fail with the System compiler too, and are recorded as .NET issues. |
+| 1 | It expects a lambda with 65,535 parameters to be refused when it is compiled. HEC refuses it when it is called. |
+
+On .NET 10, HEC skips 6 more, because they use a type that .NET 10 doesn't make public. Each reason is recorded in
+[`AcceptedDifferences.cs`](https://github.com/Stillpoint-Software/hyperbee.expressions.compiler/blob/main/test/Hyperbee.Expressions.Compiler.Tests.Microsoft/Support/AcceptedDifferences.cs).
+
+---
+
+## Speed and allocation
+
+| | System | FEC 6.0.0 | HEC |
+|-|--------|-----------|-----|
+| Compile speed | Baseline | 14-58x as fast | 10-46x as fast |
+| Large expression (200 conditions) | 4,553 us | 319 us | 147 us |
+| Allocation per compile, no closures | Highest | Lowest | 23-56% less than System |
+| `BlockAsync` and `BlockEnumerable` | Supported | Supported | Supported, fastest to run when the body doesn't suspend |
+
+See [Performance](performance.html) for the full tables and how they were measured.
+
+---
+
+## Examples of trees that behave differently
 
 Checked on 2026-12-27 with FEC 6.0.0 and HEC 1.7.13, on .NET 10 and .NET 11. Both runtimes gave the
 same results. HEC matched the System compiler in every row.
@@ -86,19 +133,6 @@ the fallback hides it.
 
 A newer FEC release may change these results. The test suite records each known gap, and setting
 `HYPERBEE_FEC_RECHECK=1` runs all but the ones that end the process.
-
----
-
-## Speed and allocation
-
-| | System | FEC 6.0.0 | HEC |
-|-|--------|-----------|-----|
-| Compile speed | Baseline | 14-58x as fast | 10-46x as fast |
-| Large expression (200 conditions) | 4,553 us | 319 us | 147 us |
-| Allocation per compile, no closures | Highest | Lowest | 23-56% less than System |
-| `BlockAsync` and `BlockEnumerable` | Supported | Supported | Supported, fastest to run when the body doesn't suspend |
-
-See [Performance](performance.html) for the full tables and how they were measured.
 
 ---
 
