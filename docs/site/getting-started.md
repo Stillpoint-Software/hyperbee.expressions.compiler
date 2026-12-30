@@ -17,6 +17,7 @@ dotnet add package Hyperbee.Expressions.Compiler
 ```
 
 The package targets `net11.0`, `net10.0` and `netstandard2.1`. A project on .NET 8 or 9 uses the `netstandard2.1` build.
+HEC generates IL at runtime, so it does not support Native AOT.
 
 ## Compile a lambda
 
@@ -142,7 +143,7 @@ public class Rules( IExpressionCompiler compiler )
 
 ## Next steps
 
-- [Comparison](comparison.html) helps you choose between HEC, FastExpressionCompiler and `Expression.Compile()`.
+- [Comparison](comparison.html) shows HEC, FastExpressionCompiler and `Expression.Compile()` side by side.
 - [Compile to a Method](compile-to-method.html) writes a tree into a type that you build, or into an assembly file.
 - [Async and Enumerable Blocks](coroutines.html) covers trees with `await` and `yield return`.
 - [API Reference](api.html) lists every method.
