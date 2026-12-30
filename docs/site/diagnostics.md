@@ -1,124 +1,101 @@
 ---
 layout: default
 title: Diagnostics
-description: "Capture the intermediate representation (IR) of a compiled expression tree with CompilerDiagnostics, and read the listing."
-nav_order: 4
+description: "Print the intermediate representation (IR) of a compiled expression tree with CompilerDiagnostics, and read the listing."
+nav_order: 5
 ---
 
 # Diagnostics
 
-`CompilerDiagnostics` provides hooks into the HEC compilation pipeline for debugging and inspection.
-Pass an instance to `HyperbeeCompiler.Compile()` to capture intermediate representations.
+`CompilerDiagnostics` shows the instructions that HEC makes from an expression tree, just before they become IL. Use it to see what a tree
+compiles to, or to report a problem with the compiler.
 
----
+## Capture a listing
 
-## CompilerDiagnostics
-
-```csharp
-public class CompilerDiagnostics
-{
-    public Action<string>? IRCapture { get; init; }
-}
-```
-
-| Property | Type | Description |
-|----------|------|-------------|
-| `IRCapture` | `Action<string>?` | Called after IR lowering and all optimization passes with a human-readable IR listing |
-
----
-
-## Usage
-
-### Capture IR to Console
+Set `IRCapture` to a function that takes the text, and pass the diagnostics to `Compile`:
 
 ```csharp
+using System.Linq.Expressions;
 using Hyperbee.Expressions.Compiler;
 using Hyperbee.Expressions.Compiler.Diagnostics;
 
-var diagnostics = new CompilerDiagnostics
-{
-    IRCapture = ir => Console.WriteLine( ir )
-};
+Expression<Func<int, int>> lambda = x => x + 1;
 
-var fn = HyperbeeCompiler.Compile( lambda, diagnostics );
-```
-
-### Capture IR to a String
-
-```csharp
-string? capturedIR = null;
-
-var diagnostics = new CompilerDiagnostics
-{
-    IRCapture = ir => capturedIR = ir
-};
+var diagnostics = new CompilerDiagnostics { IRCapture = Console.Write };
 
 HyperbeeCompiler.Compile( lambda, diagnostics );
-Console.WriteLine( capturedIR );
+// Output: 0000  LoadArg                 1
+// Output: 0001  LoadInt                 1
+// Output: 0002  Add
+// Output: 0003  Ret
 ```
 
-### Capture IR to a File
+### When it is called
+
+`IRCapture` is called once for each call to `Compile`, after the [optimization passes](overview/passes.html). There is no public way to see the
+instructions before the passes.
+
+### Several compiles at once
+
+The function runs on the thread that compiles. If threads share one `CompilerDiagnostics`, the function has to be thread-safe.
+
+## Read a listing
+
+Each line has the position of the instruction, its name, and its operand.
+
+### Operands
+
+| Instruction | Operand |
+|:------------|:--------|
+| `LoadArg` | The number of the argument. Argument 0 is the [target](overview/delegates.html#the-target), so the first parameter is 1 |
+| `LoadInt` | The value |
+| `LoadConst` | `[index] value` |
+| `Call`, `CallVirt` | `[index] Type.Method()` |
+| `LoadLocal`, `StoreLocal` | `[index] name (Type)` |
+| `Box`, `Convert`, `CastClass` | `[index] Type` |
+| `Branch`, `Label` | `L0000 -> 0006`, which is the number of the label and the position that it marks |
+
+The index is a position in a table that the compiler keeps, and doesn't affect the result.
+
+### Variables
+
+A lambda with variables has a list of them after the instructions. This one adds 1 to `x`, stores the result and multiplies it by itself:
 
 ```csharp
-var diagnostics = new CompilerDiagnostics
-{
-    IRCapture = ir => File.WriteAllText( "ir_output.txt", ir )
-};
+using System.Linq.Expressions;
+using Hyperbee.Expressions.Compiler;
+using Hyperbee.Expressions.Compiler.Diagnostics;
+
+var x = Expression.Parameter( typeof( int ), "x" );
+var y = Expression.Variable( typeof( int ), "y" );
+
+var lambda = Expression.Lambda<Func<int, int>>(
+    Expression.Block(
+        [y],
+        Expression.Assign( y, Expression.Add( x, Expression.Constant( 1 ) ) ),
+        Expression.Multiply( y, y ) ),
+    x );
+
+HyperbeeCompiler.Compile( lambda, new CompilerDiagnostics { IRCapture = Console.Write } );
 ```
-
----
-
-## IR Listing Format
-
-The captured IR listing is a human-readable text representation of the optimized instruction stream.
 
 ```
 0000  LoadArg                 1
 0001  LoadInt                 1
 0002  Add
-0003  Ret
-```
+0003  Dup
+0004  Dup
+0005  StoreLocal              [0] y (Int32)
+0006  Mul
+0007  Ret
 
-Each line has the format:
-
-```
-{index:D4}  {Op,-22}  {operand}
-```
-
-For instructions with operands, the operand is shown with context:
-
-| Instruction | Operand Format |
-|-------------|----------------|
-| `LoadArg` | The argument index. Argument 0 is the delegate's hidden target, so the first parameter is 1 |
-| `LoadInt` | The integer value |
-| `LoadConst` | `[idx] value` -- method, ctor, field, type, or constant value |
-| `Call` / `CallVirt` | `[idx] Type.Method()` |
-| `LoadLocal` / `StoreLocal` | `[idx] name (Type)` |
-| `Branch` / `Label` | `L{label:D4} -> {target:D4}` |
-| Type operations | `[idx] TypeName` |
-
-If the lambda has locals, a `Locals:` section lists them after the instructions:
-
-```
 Locals:
-  [0] Int32 result1
-  [1] Int32 result2
+  [0] Int32 y
 ```
 
----
+### Branches
 
-## Example IR Output
-
-For a simple addition lambda `(int x) => x + 1`:
-
-```
-0000  LoadArg                 1
-0001  LoadInt                 1
-0002  Add
-0003  Ret
-```
-
-For a conditional lambda `(int x) => x > 0 ? x : 0`:
+A conditional becomes branches and labels. This is `( int x ) => x > 0 ? x : 0`:
 
 ```
 0000  LoadArg                 1
@@ -131,16 +108,3 @@ For a conditional lambda `(int x) => x > 0 ? x : 0`:
 0007  Label                   L0001 -> 0008
 0008  Ret
 ```
-
----
-
-## Notes
-
-- `IRCapture` fires once per `Compile()` call, after all optimization passes but before IL emission.
-- The IR shown reflects the optimized form -- `PeepholePass`, `DeadCodePass`, and `StackSpillPass`
-  have already run.
-- To capture the unoptimized IR for comparison, you would need to run the lowerer manually, which
-  is not part of the public API.
-- `CompilerDiagnostics` is not thread-safe if the same instance is shared across concurrent
-  `Compile()` calls with a stateful callback (e.g., appending to a list). Use per-call instances
-  or synchronize externally.

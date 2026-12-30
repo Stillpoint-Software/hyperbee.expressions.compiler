@@ -1,122 +1,73 @@
 ---
 layout: default
-title: Overview
-description: "How HyperbeeCompiler turns a .NET expression tree into a delegate: lowering, optimization passes, constants, IL, async blocks, and supported expressions."
-nav_order: 2
+title: How It Works
+description: "How Hyperbee.Expressions.Compiler turns a .NET expression tree into a delegate: lowering, optimization passes, constants, and IL."
+nav_order: 6
 ---
 
-# Compiler Overview
+# How It Works
 
-`HyperbeeCompiler` compiles `LambdaExpression` trees to `DynamicMethod` delegates through a
-four-stage pipeline: **Lower -> Transform -> Map -> Emit**.
+HEC first turns an expression tree into a flat list of simple instructions, the intermediate representation (IR). It then turns that list into
+IL. A list is easier to improve than a tree, and that work happens before any IL exists.
 
----
-
-## Compilation Pipeline
+## Compilation pipeline
 
 ```mermaid
 flowchart TB
     IN(["LambdaExpression"])
-
-    L["1 - Lower - ExpressionLowerer<br/>expression tree becomes a flat IR instruction stream (IROp)"]
-
-    subgraph S2["2 - Transform - optimization passes"]
-        direction TB
-        T1["StackSpillPass - empty the evaluation stack at exception boundaries"]
-        T2["PeepholePass - nine local rewrites: load/store, box/unbox, dup/pop, branch fusion"]
-        T3["DeadCodePass - remove unreachable instructions"]
-        T4["IRValidator - structural correctness checks, debug builds"]
-        T1 --> T2 --> T3 --> T4
-    end
-
-    M["3 - Map - constants array<br/>non-embeddable constants (object refs, delegates, nested lambdas)<br/>move to a captured array, operands become indices"]
-
-    E["4 - Emit - ILEmissionPass<br/>IR becomes CIL, emitted through ILGenerator into a DynamicMethod"]
-
+    L["1 - Lower<br/>the tree becomes a list of IR instructions"]
+    T["2 - Transform<br/>passes fix and shorten the list"]
+    M["3 - Map<br/>constants that IL can't hold go into an array"]
+    E["4 - Emit<br/>IR becomes IL in a DynamicMethod"]
     OUT(["Delegate"])
 
-    IN --> L --> S2 --> M --> E --> OUT
+    IN --> L --> T --> M --> E --> OUT
 ```
 
----
+### 1. Lower
 
-## IR Instruction Set
+`ExpressionLowerer` walks the tree and writes the instructions for each operation. Lambdas inside the tree get special treatment:
 
-The intermediate representation (`IROp`) maps closely to CIL but at a slightly higher abstraction.
-Key categories:
+- **Invoked lambdas are inlined.** `Expression.Invoke( lambda, args )` runs the body in place, without a delegate. The System compiler does the
+  same. A lambda with a `ref` parameter is not inlined.
+- **Captured variables are shared.** A variable that a nested lambda uses moves to a place that both lambdas can reach. See
+  [Delegates and Closures](overview/delegates.html).
+
+### 2. Transform
+
+Three passes go over the list. One makes exception blocks valid, and the other two remove instructions that aren't needed.
+See [Optimization Passes](overview/passes.html).
+
+### 3. Map
+
+IL can hold a number or a string, but not a reference to an object that already exists. HEC puts such objects in an array that belongs to the
+delegate, and the instructions refer to them by position.
+
+### 4. Emit
+
+`ILEmissionPass` writes each instruction as IL into a `DynamicMethod`, and creates the delegate from it.
+[`CompileToMethod`](compile-to-method.html) writes to a `MethodBuilder` instead, and has no array of constants.
+
+## IR instructions
+
+Most instructions match one IL instruction. [Diagnostics](diagnostics.html) shows how to print them for a lambda of your own.
 
 | Category | Examples |
-|----------|---------|
-| Constants & locals | `LoadConst`, `LoadLocal`, `StoreLocal`, `LoadArg` |
+|:---------|:---------|
+| Constants and variables | `LoadConst`, `LoadInt`, `LoadLocal`, `StoreLocal`, `LoadArg` |
 | Fields | `LoadField`, `StoreField`, `LoadStaticField`, `LoadFieldAddress` |
 | Arrays | `LoadElement`, `StoreElement`, `NewArray`, `LoadArrayLength` |
-| Arithmetic | `Add`, `Sub`, `Mul`, `Div`, `Negate`, `AddChecked`, ... |
+| Arithmetic | `Add`, `Sub`, `Mul`, `Div`, `Negate`, `AddChecked` |
 | Comparison | `Ceq`, `Clt`, `Cgt`, `CltUn`, `CgtUn` |
 | Conversion | `Convert`, `ConvertChecked`, `Box`, `UnboxAny`, `CastClass`, `IsInst` |
 | Calls | `Call`, `CallVirt`, `NewObj`, `Constrained` |
-| Control flow | `Branch`, `BranchTrue`, `BranchFalse`, `Label`, `Leave` |
+| Control flow | `Branch`, `BranchTrue`, `BranchFalse`, `Switch`, `Label`, `Leave` |
 | Exceptions | `BeginTry`, `BeginCatch`, `BeginFinally`, `BeginFault`, `Throw`, `Rethrow` |
 | Stack | `Dup`, `Pop`, `Ret` |
 
----
+## Custom expressions
 
-## AsyncBlockExpression Integration
+An expression with its own type, such as the loops in Hyperbee.Expressions, reduces to standard ones before lowering. HEC reduces it once and
+uses the result for everything after that.
 
-When `HyperbeeCompiler.Compile()` processes a lambda containing `AsyncBlockExpression`, it sets
-itself as the ambient `ICoroutineDelegateBuilder` via `CoroutineBuilderContext`. When the
-`AsyncBlockExpression` reduces (generating its `MoveNext` lambda), the ambient builder is picked
-up automatically, and HEC compiles the `MoveNext` body rather than the System compiler.
-
-This is transparent to callers -- no special options are needed:
-
-```csharp
-// HEC compiles both the outer lambda AND the inner MoveNext state machine
-var fn = HyperbeeCompiler.Compile( outerLambdaContainingBlockAsync );
-```
-
-### Captured variables
-
-A coroutine block that reads a variable owned by an enclosing scope shares that variable with the
-enclosing lambda. HEC hoists the variable into a cell that the state machine carries in a field, so the
-block's body is still compiled once.
-
-See [Coroutine bodies](performance.html#coroutine-bodies) for measurements.
-
-For `AsyncBlockExpression` reductions that occur outside an explicit `HyperbeeCompiler.Compile()`
-call (e.g., in outer expressions compiled by the System compiler), call `UseAsDefault()` at
-application startup:
-
-```csharp
-// Register HEC as the default builder for all AsyncBlockExpression reductions
-HyperbeeCompiler.UseAsDefault();
-```
-
----
-
-## Invoked Lambdas
-
-`Expression.Invoke( lambda, args )` is inlined at the call site during lowering: the body runs in
-the calling frame with its parameters bound as block variables. No delegate is compiled for the
-lambda, and an enclosing variable it reads stays an ordinary local rather than becoming a capture.
-
----
-
-## Expression Support
-
-HEC supports all standard `ExpressionType` values, plus all `Hyperbee.Expressions` custom types.
-Patterns not supported by FastExpressionCompiler that HEC handles include:
-
-- `RuntimeVariables` expressions (`IRuntimeVariables`)
-- `Dynamic` expressions, with `Compile()`
-- Certain complex `TryCatch` patterns with result values
-- Nested lambda closures over struct fields
-
----
-
-## Notes
-
-- Compilation is thread-safe -- `HyperbeeCompiler` has no instance state.
-- The IR is not cached -- each `Compile()` call traverses and emits from scratch.
-- For heavy compilation workloads, consider compiling once and caching the delegate.
-- See [API Reference](api.html) for all public methods.
-- See [Performance](performance.html) for benchmark results.
+[Async and enumerable blocks](coroutines.html) reduce to a state machine. HEC compiles the body of that state machine through this same pipeline.

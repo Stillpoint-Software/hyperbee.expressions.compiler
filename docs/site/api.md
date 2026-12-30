@@ -2,20 +2,26 @@
 layout: default
 title: API Reference
 description: "Reference for HyperbeeCompiler: Compile, TryCompile, CompileWithFallback, CompileToMethod, UseAsDefault, and dependency injection."
-nav_order: 3
+nav_order: 4
 ---
 
 # API Reference
 
----
+All types are in the `Hyperbee.Expressions.Compiler` namespace, except `CompilerDiagnostics`.
 
-## HyperbeeCompiler
+| Type | Purpose |
+|:-----|:--------|
+| [`HyperbeeCompiler`](#compile-to-a-delegate) | Static methods for everything the compiler does |
+| [`HyperbeeCompilerExtensions`](#hyperbeecompilerextensions) | `lambda.CompileHyperbee()` |
+| [`HyperbeeExpressionCompiler`](#hyperbeeexpressioncompiler) | `IExpressionCompiler` for dependency injection |
+| [`HyperbeeCoroutineDelegateBuilder`](#hyperbeecoroutinedelegatebuilder) | Compiles the bodies of async and enumerable blocks |
+| [`CompilerDiagnostics`](diagnostics.html) | Prints the instructions of a compiled tree |
 
-`HyperbeeCompiler` is a static class -- the primary entry point for all compilation operations.
+All methods can be called from several threads at once.
 
-```csharp
-using Hyperbee.Expressions.Compiler;
-```
+## Compile to a delegate
+
+These are methods of `HyperbeeCompiler`.
 
 ### Compile
 
@@ -26,177 +32,132 @@ static TDelegate Compile<TDelegate>( Expression<TDelegate> lambda, CompilerDiagn
 static Delegate Compile( LambdaExpression lambda, CompilerDiagnostics? diagnostics = null )
 ```
 
-Compiles the expression tree and returns a delegate. Throws on unsupported patterns.
-
-```csharp
-var x = Expression.Parameter( typeof( int ), "x" );
-var lambda = Expression.Lambda<Func<int, int>>( Expression.Add( x, Expression.Constant( 1 ) ), x );
-
-var fn = HyperbeeCompiler.Compile( lambda );
-Console.WriteLine( fn( 41 ) );  // 42
-```
+Compiles the tree and returns a delegate. Throws when it can't compile the tree. Pass [`diagnostics`](diagnostics.html) to see the compiled
+instructions.
 
 ### TryCompile
 
 ```csharp
 static TDelegate? TryCompile<TDelegate>( Expression<TDelegate> lambda ) where TDelegate : Delegate
-static Delegate?  TryCompile( LambdaExpression lambda )
+
+static Delegate? TryCompile( LambdaExpression lambda )
 ```
 
-Compiles and returns `null` on failure instead of throwing.
-
-```csharp
-var fn = HyperbeeCompiler.TryCompile( lambda );
-if ( fn is null )
-    Console.WriteLine( "Compilation failed" );
-```
+Does the same as `Compile`, but returns `null` instead of throwing.
 
 ### CompileWithFallback
 
 ```csharp
 static TDelegate CompileWithFallback<TDelegate>( Expression<TDelegate> lambda ) where TDelegate : Delegate
-static Delegate  CompileWithFallback( LambdaExpression lambda )
+
+static Delegate CompileWithFallback( LambdaExpression lambda )
 ```
 
-Attempts HEC compilation; falls back to `lambda.Compile()` (System compiler) on failure.
-Use during migration when some expressions may not yet be supported.
+Does the same as `Compile`, but uses `lambda.Compile()` when HEC can't compile the tree.
 
-```csharp
-var fn = HyperbeeCompiler.CompileWithFallback( lambda );
-```
+## Compile to a method
 
-### UseAsDefault / ClearDefault
-
-```csharp
-static ICoroutineDelegateBuilder? UseAsDefault()
-static ICoroutineDelegateBuilder? ClearDefault()
-```
-
-Sets or clears HEC as the process-wide default builder for `AsyncBlockExpression` reductions.
-Call at application startup to make HEC compile all `BlockAsync` state machines, even when the
-outer lambda is compiled by another compiler.
-
-```csharp
-// In Program.cs or AssemblyInitialize
-HyperbeeCompiler.UseAsDefault();
-
-// In test teardown
-HyperbeeCompiler.ClearDefault();
-```
+These are methods of `HyperbeeCompiler`. [Compile to a Method](compile-to-method.html) has examples, and lists what a tree can contain.
 
 ### CompileToMethod
 
 ```csharp
 static void CompileToMethod( LambdaExpression lambda, MethodBuilder method )
+
 static bool TryCompileToMethod( LambdaExpression lambda, MethodBuilder method )
 ```
 
-Emits the expression tree directly into a `MethodBuilder`. The method must be `static` and its
-parameter signature must match the lambda.
+Writes the tree into a `static` method whose signature matches the lambda.
 
-The method can belong to an assembly that is saved to a file, such as one from
-`PersistedAssemblyBuilder`:
+| Exception | When |
+|:----------|:-----|
+| `ArgumentException` | The method is not `static` |
+| `NotSupportedException` | The tree refers to an object in memory, or has a `Dynamic` expression |
 
-- **Nested lambdas** become static methods on the same type, and share the variables they capture.
-- **Async and enumerable blocks** become state machine types in the same module. The saved
-  assembly then needs `Hyperbee.Expressions` when it runs.
-- **Constants** can be primitives, strings, `null`, enums, `decimal`, `DateTime`,
-  `DateTimeOffset`, `TimeSpan`, `Guid` and `Type`. A constant that refers to any other object
-  in memory, a quoted expression tree, or a `Dynamic` expression throws `NotSupportedException`.
-
-```csharp
-var typeBuilder = moduleBuilder.DefineType( "MyType" );
-var methodBuilder = typeBuilder.DefineMethod(
-    "Add",
-    MethodAttributes.Public | MethodAttributes.Static,
-    typeof(int), [typeof(int), typeof(int)]
-);
-
-var a = Parameter( typeof(int), "a" );
-var b = Parameter( typeof(int), "b" );
-var lambda = Lambda( Add( a, b ), a, b );
-
-HyperbeeCompiler.CompileToMethod( lambda, methodBuilder );
-
-var type = typeBuilder.CreateType();
-var method = type.GetMethod("Add")!;
-Console.WriteLine( method.Invoke( null, [10, 32] ) );  // 42
-```
+`TryCompileToMethod` returns `false` instead of throwing.
 
 ### CompileToInstanceMethod
 
 ```csharp
 static void CompileToInstanceMethod( LambdaExpression lambda, MethodBuilder method )
+
 static bool TryCompileToInstanceMethod( LambdaExpression lambda, MethodBuilder method )
 ```
 
-Like `CompileToMethod` but without the static-method requirement. For instance methods on value
-types (e.g., `IAsyncStateMachine.MoveNext()`), the lambda's first parameter maps to IL `arg.0`
-(the implicit `this` managed pointer).
+Does the same without the check for `static`. In an instance method, the first parameter of the lambda is `this`. In a method of a value type,
+that is a reference to the value.
 
----
+```csharp
+static object[] CompileToInstanceMethod(
+    IReadOnlyList<ParameterExpression> parameters,
+    Expression body,
+    Type returnType,
+    MethodBuilder method,
+    FieldInfo constantsField )
+```
 
-## HyperbeeExpressionCompiler
+This overload also accepts constants that are objects in memory. It returns them in an array. Store the array in `constantsField` before the
+method runs.
 
-`HyperbeeExpressionCompiler` implements `IExpressionCompiler` as a DI-friendly singleton wrapper
-around `HyperbeeCompiler`.
+## Default for coroutine bodies
+
+These are methods of `HyperbeeCompiler`. See [Async and Enumerable Blocks](coroutines.html#choose-what-compiles-the-body) for when you need them.
+
+### UseAsDefault
+
+```csharp
+static ICoroutineDelegateBuilder? UseAsDefault()
+```
+
+Makes HEC compile the body of every async and enumerable block in the process, whichever compiler compiles the lambda around it. Returns the
+previous default.
+
+### ClearDefault
+
+```csharp
+static ICoroutineDelegateBuilder? ClearDefault()
+```
+
+Goes back to the System compiler for those bodies. Returns the previous default.
+
+## Related types
+
+### HyperbeeCompilerExtensions
+
+```csharp
+static TDelegate CompileHyperbee<TDelegate>( this Expression<TDelegate> expression )
+    where TDelegate : Delegate
+```
+
+Calls `HyperbeeCompiler.Compile`.
+
+### HyperbeeExpressionCompiler
 
 ```csharp
 public sealed class HyperbeeExpressionCompiler : IExpressionCompiler
 {
     public static readonly IExpressionCompiler Instance;
 
-    public Delegate  Compile( LambdaExpression lambda );
     public TDelegate Compile<TDelegate>( Expression<TDelegate> lambda ) where TDelegate : Delegate;
-    public Delegate?  TryCompile( LambdaExpression lambda );
+    public Delegate Compile( LambdaExpression lambda );
+
     public TDelegate? TryCompile<TDelegate>( Expression<TDelegate> lambda ) where TDelegate : Delegate;
+    public Delegate? TryCompile( LambdaExpression lambda );
 
     public static ICoroutineDelegateBuilder? UseAsDefault();
 }
 ```
 
-### DI Registration
+Implements `IExpressionCompiler`, so that a class can take a compiler as a dependency. Register `Instance`, because the constructor is private.
+See [Use dependency injection](getting-started.html#use-dependency-injection).
+
+### HyperbeeCoroutineDelegateBuilder
 
 ```csharp
-// Register HEC as the IExpressionCompiler implementation
-services.AddSingleton<IExpressionCompiler>( HyperbeeExpressionCompiler.Instance );
+public sealed class HyperbeeCoroutineDelegateBuilder : ICoroutineDelegateBuilder, ICoroutineMethodBuilder
+{
+    public static readonly ICoroutineDelegateBuilder Instance;
+}
 ```
 
-### With UseAsDefault
-
-`HyperbeeExpressionCompiler.UseAsDefault()` is a convenience passthrough to
-`HyperbeeCompiler.UseAsDefault()`. Call it at startup to make HEC compile all `BlockAsync`
-state machines, even in expressions compiled by the System compiler.
-
-```csharp
-// In Program.cs
-HyperbeeExpressionCompiler.UseAsDefault();
-```
-
----
-
-## HyperbeeCompilerExtensions
-
-Extension methods for `LambdaExpression`:
-
-```csharp
-// In namespace Hyperbee.Expressions.Compiler
-public static TDelegate CompileHyperbee<TDelegate>( this Expression<TDelegate> lambda )
-    where TDelegate : Delegate
-```
-
-```csharp
-using Hyperbee.Expressions.Compiler;
-
-var fn = lambda.CompileHyperbee();
-```
-
----
-
-## Notes
-
-- All `HyperbeeCompiler` methods are thread-safe -- there is no shared mutable state.
-- `CompileToMethod` and `CompileToInstanceMethod` leave nothing in memory that the method needs.
-  Use `Compile()` for expressions that refer to objects in memory.
-- See [Diagnostics](diagnostics.html) for `CompilerDiagnostics` and IR capture.
-- See [Performance](performance.html) for benchmark comparisons.
+Pass `Instance` to `CoroutineBuilderContext.SetScope` to use HEC for the blocks in [part of your code](coroutines.html#for-part-of-your-code).
