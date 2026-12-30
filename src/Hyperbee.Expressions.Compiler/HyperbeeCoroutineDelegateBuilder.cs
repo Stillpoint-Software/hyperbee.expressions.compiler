@@ -7,16 +7,15 @@ namespace Hyperbee.Expressions.Compiler;
 
 /// <summary>
 /// Creates coroutine body delegates using the HEC IR pipeline.
-/// Assign to <see cref="Hyperbee.Expressions.ExpressionRuntimeOptions.DelegateBuilder"/> to opt
-/// into HEC-compiled coroutine bodies.
+/// Pass <see cref="Instance"/> to <see cref="CoroutineBuilderContext.SetScope"/> to opt into
+/// HEC-compiled coroutine bodies when another compiler compiles the lambda around them.
 /// </summary>
 /// <example>
 /// <code>
-/// var options = new ExpressionRuntimeOptions
+/// using ( CoroutineBuilderContext.SetScope( HyperbeeCoroutineDelegateBuilder.Instance ) )
 /// {
-///     DelegateBuilder = HyperbeeCoroutineDelegateBuilder.Instance
-/// };
-/// var block = BlockAsync( ..., options );
+///     var run = lambda.Compile(); // HEC compiles the bodies of the coroutine blocks
+/// }
 /// </code>
 /// </example>
 public sealed class HyperbeeCoroutineDelegateBuilder : ICoroutineDelegateBuilder, ICoroutineMethodBuilder
