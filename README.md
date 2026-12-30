@@ -24,11 +24,13 @@ var add = HyperbeeCompiler.Compile( lambda ); // instead of lambda.Compile()
 var sum = add( 1, 2 ); // 3
 ```
 
-Targets `net11.0`, `net10.0` and `netstandard2.1`. MIT licensed.
+**Requirements:** `net11.0`, `net10.0` or `netstandard2.1`. HEC generates IL at runtime, so it does not support Native AOT.
+
+MIT licensed.
 
 ## When to use it
 
-**Use HEC when:**
+Use HEC when:
 
 - Speed and correctness across all expression tree combinations matter.
 - `Expression.Compile()` is a measurable cost, such as in rule engines, mappers, serializers or dynamic queries.
@@ -36,18 +38,11 @@ Targets `net11.0`, `net10.0` and `netstandard2.1`. MIT licensed.
 - You run `BlockAsync` or `BlockEnumerable`, the async/await and yield-return expression nodes from
   [Hyperbee.Expressions](https://github.com/Stillpoint-Software/hyperbee.expressions). All three compilers support them, and HEC's run fastest.
 
-**Use something else when:**
-
-- **Your trees are small, and every microsecond or kilobyte of compile cost counts.**
-  [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) (FEC) compiles the small expressions in our benchmarks
-  0.3-2.7 us faster than HEC and allocates 1-6 KB less. Check that it handles your trees.
-- **You compile a few lambdas once and cache them.** `Expression.Compile()` needs no extra package, and its delegates run a fraction of a nanosecond faster per call.
-- **You target Native AOT.** HEC generates IL at runtime. `Expression.Compile()` can interpret the tree instead.
-
 ## Compared with other compilers
 
-HEC and FEC are both many times as fast as the System compiler. They differ by a few microseconds on small expressions,
-where FEC is ahead, and HEC is more than twice as fast on the large one. The bigger difference is [correctness](#correctness).
+HEC and [FastExpressionCompiler](https://github.com/dadhi/FastExpressionCompiler) (FEC) are both many times as fast as the System
+compiler. HEC compiles the large expression more than twice as fast as FEC. On the small ones FEC is 0.3-2.7 us faster and allocates
+1-6 KB less. The bigger difference is [correctness](#correctness).
 
 |                                      | System (`Compile`) | FEC 6.0.0 (`CompileFast`)          | HEC (`HyperbeeCompiler.Compile`)   |
 | ------------------------------------ | ------------------ | ---------------------------------- | ---------------------------------- |
