@@ -17,7 +17,7 @@ namespace Hyperbee.Expressions.Compiler;
 /// <example>
 /// <code>
 /// // DI registration:
-/// services.AddSingleton&lt;IExpressionCompiler, HyperbeeExpressionCompiler&gt;();
+/// services.AddSingleton&lt;IExpressionCompiler&gt;( HyperbeeExpressionCompiler.Instance );
 ///
 /// // Or process-wide default:
 /// HyperbeeExpressionCompiler.UseAsDefault();
