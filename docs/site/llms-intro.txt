@@ -6,6 +6,6 @@
 - Use: `using Hyperbee.Expressions.Compiler;` then `HyperbeeCompiler.Compile( lambda )` in place of `lambda.Compile()`
 - Correctness: on .NET 11 it passes all 24,061 of .NET's own expression compiler test cases that apply to it. The other 29 are skipped, each with a recorded reason.
 - Use it when speed and correctness across all expression trees matter, when a tree with nested lambdas must be emitted into a MethodBuilder, or for large expressions.
-- Prefer FastExpressionCompiler (FEC) when it handles the trees, they are small, and every microsecond or kilobyte of compile cost counts.
+- Compared with FastExpressionCompiler (FEC) 6.0.0: HEC compiles a 200-condition expression 2.2x as fast. On small expressions FEC is 0.3-2.7 us faster and allocates 1-6 KB less. FEC passes 19,200 of the same 24,061 test cases with its fallback off, and 20,714 with it on.
 - All three compilers support BlockAsync and BlockEnumerable from Hyperbee.Expressions.
-- Prefer Expression.Compile() for Native AOT, or when a few lambdas are compiled once and cached.
+- Requirements: HEC generates IL at runtime, so it does not support Native AOT.
